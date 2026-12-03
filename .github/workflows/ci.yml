@@ -53,12 +53,14 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: 1
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - name: brew install --HEAD (from this checkout)
         run: |
           git switch -c brew-ci
           brew tap-new --no-git local/duster
           tap="$(brew --repository)/Library/Taps/local/homebrew-duster"
-          sed "s|head \"[^\"]*\", branch: \"main\"|head \"file://$PWD\", branch: \"brew-ci\"|" \
+          sed "s|head \"[^\"]*\", branch: \"main\"|head \"file://$PWD\", branch: \"brew-ci\", using: :git|" \
             Formula/duster.rb > "$tap/Formula/duster.rb"
           grep -n head "$tap/Formula/duster.rb"
           brew install --HEAD local/duster/duster

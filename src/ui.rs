@@ -320,7 +320,7 @@ fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
 fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(42), Constraint::Min(30)])
+        .constraints([Constraint::Length(47), Constraint::Min(30)])
         .split(area);
 
     // Left: categories

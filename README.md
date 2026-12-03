@@ -4,18 +4,27 @@
 Quét một thư mục, cho bạn thấy thư mục/file nào nặng nhất, tự tìm rác (cache, `node_modules`,
 build output…) rồi xóa ngay từ giao diện.
 
-```
-╭ 🧹 duster /Users/me ─────────────────────────────────────────────────────────────╮
-│██████████████████████Disk /  193.2 GB / 252.0 GB  (77%, 58.8 GB free)            │
-│█████                  RAM  6.5 GB / 16.0 GB  (40%, 9.5 GB free)                  │
-╰──────────────────────────────────────────────────────────────────────────────────╯
-  1 Browse  │  2 Junk (38.2 GB)  │  3 Large files
-╭ /Users/me 182.4 GB · 24 items · 1204331 files · sort: size ──────────────────────╮
-│▶    61.0 GB  33.4% ██████████████████ Library/  402113 files                     │
-│     40.2 GB  22.0% ███████████▊       code/  603221 files                        │
-│ ●   21.7 GB  11.9% ██████▍            Movies/  31 files                          │
-╰──────────────────────────────────────────────────────────────────────────────────╯
-```
+![Browse](docs/screenshots/1-browse.png)
+
+<details>
+<summary>Thêm ảnh chụp (Junk, xác nhận xóa, Large files, trợ giúp)</summary>
+
+**Junk – rác được nhận diện theo nhóm**
+![Junk](docs/screenshots/3-junk.png)
+
+**Đánh dấu nhiều mục rồi xóa**
+![Confirm](docs/screenshots/5-confirm.png)
+
+**Đi vào thư mục con**
+![Browse code](docs/screenshots/2-browse-code.png)
+
+**Top file lớn nhất**
+![Large files](docs/screenshots/6-large.png)
+
+**Trợ giúp phím tắt**
+![Help](docs/screenshots/7-help.png)
+
+</details>
 
 ## Tính năng
 

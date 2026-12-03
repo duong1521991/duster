@@ -89,6 +89,10 @@ local function run_async(steps, done)
   next_step()
 end
 
+local function cleanup()
+  vim.fn.delete(root() .. "/bin/duster.tar.gz")
+end
+
 local function run_sync(steps)
   for _, step in ipairs(steps) do
     local out = vim.fn.system(step)
@@ -120,6 +124,7 @@ function M.install(opts)
   if opts.sync then
     local ok, e = run_sync(steps)
     if not ok then
+      cleanup()
       error("duster: " .. e)
     end
     notify("installed " .. (require("duster").binary() or "?"))
@@ -131,6 +136,7 @@ function M.install(opts)
       if ok then
         notify("installed " .. (require("duster").binary() or "?"))
       else
+        cleanup()
         notify(e, vim.log.levels.ERROR)
       end
     end)

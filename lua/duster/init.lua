@@ -21,6 +21,9 @@ M.defaults = {
     border = "rounded",
     title = " duster ",
     winblend = 0,
+    -- Use the editor background instead of NormalFloat (which is magenta-ish
+    -- Pmenu in some colorschemes and would tint the whole TUI).
+    winhighlight = "NormalFloat:Normal,FloatBorder:FloatBorder",
   },
 }
 
@@ -154,12 +157,14 @@ function M.open(path)
   state.buf = vim.api.nvim_create_buf(false, true)
   state.win = vim.api.nvim_open_win(state.buf, true, win_config())
   vim.wo[state.win].winblend = M.config.window.winblend or 0
+  vim.wo[state.win].winhighlight = M.config.window.winhighlight or ""
   vim.bo[state.buf].filetype = "duster"
 
   local opts = {
     cwd = dir,
     on_exit = function()
       vim.schedule(function()
+        vim.cmd("stopinsert")
         close()
         if vim.api.nvim_win_is_valid(prev_win) then
           vim.api.nvim_set_current_win(prev_win)

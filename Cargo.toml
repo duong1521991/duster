@@ -1,6 +1,6 @@
 [package]
 name = "duster"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A terminal disk cleaner: find what eats your disk and clean it up"
 license = "MIT"

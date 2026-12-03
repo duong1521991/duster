@@ -25,9 +25,27 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  neovim:
+    name: neovim (${{ matrix.nvim }})
+    strategy:
+      fail-fast: false
+      matrix:
+        nvim: [v0.9.5, v0.10.4, stable, nightly]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.nvim }}
+      - run: cargo build --release
+      - run: nvim --headless --clean -c "luafile tests/nvim_spec.lua"
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: check
+    needs: [check, neovim]
     strategy:
       matrix:
         include:

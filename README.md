@@ -2,71 +2,77 @@
 
 [![CI](https://github.com/duong1521991/duster/actions/workflows/ci.yml/badge.svg)](https://github.com/duong1521991/duster/actions/workflows/ci.yml)
 
-**Dọn ổ đĩa ngay trong terminal.** Giống "Clean My Mac" nhưng chạy trong terminal (TUI), viết bằng Rust.
+**A fast terminal disk cleaner with Vim keybindings**, think *CleanMyMac* in your terminal, written in Rust.
+It also ships as a **Neovim plugin**.
 
-duster quét một thư mục, cho bạn thấy **thư mục / file nào đang chiếm nhiều dung lượng nhất**,
-tự tìm **rác có thể xóa an toàn** (cache, `node_modules`, build output, dữ liệu Xcode, thùng rác…)
-và cho bạn **xóa ngay trong giao diện**: không cần nhớ lệnh `du`, `find`, `rm`.
+duster scans a folder, shows you **which folders and files take the most space**, finds
+**junk that is safe to delete** (caches, `node_modules`, build outputs, Xcode data, the trash…)
+and lets you **delete it right from the UI**, all with the motions your fingers already know.
 
 ![Browse](docs/screenshots/1-browse.png)
 
 ---
 
-## Mục lục
+## Contents
 
-- [Tính năng](#tính-năng)
-- [Cài đặt](#cài-đặt)
-- [Bắt đầu nhanh (5 phút)](#bắt-đầu-nhanh-5-phút)
-- [Hướng dẫn sử dụng chi tiết](#hướng-dẫn-sử-dụng-chi-tiết)
-  - [Giao diện](#giao-diện)
-  - [Tab 1: Browse, duyệt thư mục](#tab-1-browse--duyệt-thư-mục)
-  - [Tab 2: Junk, rác có thể xóa](#tab-2-junk--rác-có-thể-xóa)
-  - [Tab 3: Large files, file lớn nhất](#tab-3-large-files--file-lớn-nhất)
-  - [Đánh dấu và xóa](#đánh-dấu-và-xóa)
-- [Tùy chọn dòng lệnh](#tùy-chọn-dòng-lệnh)
-- [Bảng phím tắt](#bảng-phím-tắt)
-- [duster coi những gì là "rác"?](#duster-coi-những-gì-là-rác)
-- [An toàn khi xóa](#an-toàn-khi-xóa)
-- [Câu hỏi thường gặp / xử lý sự cố](#câu-hỏi-thường-gặp--xử-lý-sự-cố)
-- [Gỡ cài đặt](#gỡ-cài-đặt)
-- [Phát triển](#phát-triển)
+- [Features](#features)
+- [Installation](#installation)
+  - [Standalone (command line)](#standalone-command-line)
+  - [Neovim plugin](#neovim-plugin)
+- [Quick start](#quick-start)
+- [User guide](#user-guide)
+  - [Screen layout](#screen-layout)
+  - [Browse tab](#browse-tab)
+  - [Junk tab](#junk-tab)
+  - [Large files tab](#large-files-tab)
+  - [Marking and deleting](#marking-and-deleting)
+  - [Opening and yanking files](#opening-and-yanking-files)
+- [Vim keybindings](#vim-keybindings)
+- [Ex commands](#ex-commands)
+- [Command-line options](#command-line-options)
+- [Neovim plugin guide](#neovim-plugin-guide)
+- [What counts as junk?](#what-counts-as-junk)
+- [Safety](#safety)
+- [FAQ & troubleshooting](#faq--troubleshooting)
+- [Uninstall](#uninstall)
+- [Development](#development)
 
 ---
 
-## Tính năng
+## Features
 
 | | |
 |---|---|
-| 📂 **Browse** | Duyệt cây thư mục, mục nặng nhất nằm trên cùng, có % và thanh màu so với thư mục cha. |
-| 🗑️ **Junk** | Tự nhận diện cache, `node_modules`, build output, dữ liệu Xcode, log, thùng rác… chia theo nhóm, có tổng dung lượng từng nhóm. |
-| 📄 **Large files** | Top 300 file lớn nhất trong toàn bộ thư mục đã quét. |
-| ✅ **Xóa an toàn** | Đánh dấu nhiều mục ở bất kỳ tab nào → xác nhận → **chuyển vào Thùng rác** (khôi phục được) hoặc **xóa vĩnh viễn**. |
-| 🧪 **Dry-run** | `--dry-run`: chạy thử, không bao giờ xóa gì. |
-| ⚡ **Nhanh** | Quét song song trên mọi CPU core; ~200.000 file trong chưa tới 1 giây (khi đĩa đã có cache). |
-| 📏 **Chính xác** | Đo dung lượng **thực trên đĩa** như `du` (không phải kích thước "logic"), không đếm trùng hard link, không đi theo symlink. |
-| 💽 **Thanh trạng thái** | Dung lượng ổ đĩa đang dùng / còn trống và RAM, cập nhật trực tiếp. |
+| 📂 **Browse** | Walk the folder tree, biggest items first, with a percentage and a colored bar relative to the parent folder. |
+| 🗑️ **Junk** | Detects caches, `node_modules`, build outputs, Xcode data, logs and trash, grouped by category with totals. |
+| 📄 **Large files** | The 300 largest files anywhere in the scanned tree. |
+| ⌨️ **Vim motions** | Counts, `gg`/`G`, `Ctrl-d`/`Ctrl-u`, `H`/`M`/`L`, `zz`, visual line mode, `dd`, `yy`, `/` search with `n`/`N`, `:q`, `gt`… |
+| 🟩 **Neovim plugin** | `:Duster` opens a floating window; files you pick open in Neovim. Works with lazy.nvim, packer, vim-plug, mini.deps, paq, pckr, `vim.pack` and native packages. |
+| ✅ **Safe deletes** | Mark anything in any tab → confirm → **move to Trash** (recoverable) or **delete permanently**. |
+| 🧪 **Dry run** | `--dry-run` simulates every delete. |
+| ⚡ **Fast** | Parallel scan on all CPU cores; ~200,000 files in under a second on a warm cache. |
+| 📏 **Accurate** | Measures **real disk usage** like `du` (allocated blocks), counts hard links once, never follows symlinks. |
+| 💽 **Status bar** | Live used/free space of the disk holding the folder, plus RAM. |
 
 ---
 
-## Cài đặt
+## Installation
 
-### 1. Cài Rust (nếu chưa có)
+### Standalone (command line)
+
+You need Rust **1.88+**. Install it with [rustup](https://rustup.rs) if you don't have it:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-Mở terminal mới rồi kiểm tra: `cargo --version` (cần Rust **1.88** trở lên).
-
-### 2. Cài duster
-
-**Cách A: cài thẳng từ GitHub** (dễ nhất):
+Then install duster straight from GitHub:
 
 ```bash
 cargo install --git https://github.com/duong1521991/duster
 ```
 
-**Cách B: clone về rồi cài:**
+Or clone the repo and install from it:
 
 ```bash
 git clone https://github.com/duong1521991/duster
@@ -74,286 +80,582 @@ cd duster
 cargo install --path .
 ```
 
-**Cách C: tải binary dựng sẵn** ở trang [Releases](https://github.com/duong1521991/duster/releases)
-(có khi repo đã có tag `v*`), giải nén rồi chép `duster` vào một thư mục trong `PATH`, ví dụ `/usr/local/bin`.
-Trên macOS lần đầu chạy nếu bị chặn: `xattr -d com.apple.quarantine ./duster`.
+**Prebuilt binaries:** when a release is published, the
+[Releases](https://github.com/duong1521991/duster/releases) page has archives for macOS (Apple Silicon and Intel)
+and Linux x86_64. Extract `duster` and put it anywhere on your `PATH`, for example `/usr/local/bin`.
+On macOS, if Gatekeeper blocks the first run, run `xattr -d com.apple.quarantine ./duster`.
 
-Binary được cài vào `~/.cargo/bin/duster`. Thử ngay:
+Check that it works:
 
 ```bash
 duster --version
 ```
 
-> **macOS:** để duster đọc được toàn bộ `~/Library` (nơi chứa nhiều cache nhất), cấp quyền
-> **Full Disk Access** cho app terminal bạn dùng (Terminal, iTerm2, Warp…):
-> *System Settings → Privacy & Security → Full Disk Access → bật cho app terminal*, rồi mở lại terminal.
+> **macOS:** to scan all of `~/Library` (where most caches live), give your terminal app
+> **Full Disk Access**: *System Settings → Privacy & Security → Full Disk Access → enable your
+> terminal* (Terminal, iTerm2, WezTerm, Ghostty, Warp…), then restart the terminal.
+
+### Neovim plugin
+
+Requires **Neovim 0.9+**. The plugin lives in this same repository. On install it builds the binary with
+`cargo` (about 1 minute the first time). If `cargo` isn't available, it downloads a prebuilt release instead.
+If you already have `duster` on your `PATH`, the plugin uses that and no build is needed.
+
+<details open>
+<summary><b>lazy.nvim</b></summary>
+
+```lua
+{
+  "duong1521991/duster",
+  cmd = { "Duster", "DusterInstall" },
+  keys = { { "<leader>du", "<cmd>Duster<cr>", desc = "Disk usage (duster)" } },
+  opts = {},
+}
+```
+
+lazy.nvim runs the repo's `build.lua` automatically, so you don't need a `build` key.
+</details>
+
+<details>
+<summary><b>packer.nvim</b></summary>
+
+```lua
+use({
+  "duong1521991/duster",
+  run = "cargo build --release",
+  config = function()
+    require("duster").setup({})
+  end,
+})
+```
+</details>
+
+<details>
+<summary><b>vim-plug</b></summary>
+
+```vim
+Plug 'duong1521991/duster', { 'do': 'cargo build --release' }
+```
+
+Optional configuration:
+
+```vim
+lua require('duster').setup({})
+```
+</details>
+
+<details>
+<summary><b>mini.deps</b></summary>
+
+```lua
+local function build_duster(args)
+  vim.fn.system({ "cargo", "build", "--release", "--manifest-path", args.path .. "/Cargo.toml" })
+end
+MiniDeps.add({
+  source = "duong1521991/duster",
+  hooks = { post_install = build_duster, post_checkout = build_duster },
+})
+require("duster").setup({})
+```
+</details>
+
+<details>
+<summary><b>paq-nvim</b></summary>
+
+```lua
+require("paq")({
+  { "duong1521991/duster", build = "cargo build --release" },
+})
+```
+</details>
+
+<details>
+<summary><b>pckr.nvim</b></summary>
+
+```lua
+require("pckr").add({
+  { "duong1521991/duster", run = "cargo build --release" },
+})
+```
+</details>
+
+<details>
+<summary><b>vim.pack (Neovim 0.12+, built-in)</b></summary>
+
+```lua
+vim.api.nvim_create_autocmd("PackChanged", {
+  callback = function(ev)
+    local d = ev.data
+    if d.spec.name == "duster" and (d.kind == "install" or d.kind == "update") then
+      vim.system({ "cargo", "build", "--release" }, { cwd = d.path }):wait()
+    end
+  end,
+})
+vim.pack.add({ "https://github.com/duong1521991/duster" })
+```
+</details>
+
+<details>
+<summary><b>Native packages (no plugin manager)</b></summary>
+
+```bash
+git clone https://github.com/duong1521991/duster \
+  ~/.local/share/nvim/site/pack/plugins/start/duster
+```
+
+Then run `:DusterInstall` once inside Neovim, and `:helptags ALL` to enable `:h duster`.
+</details>
+
+After installing, run **`:checkhealth duster`** to verify that everything is set up.
 
 ---
 
-## Bắt đầu nhanh (5 phút)
+## Quick start
 
 ```bash
 duster
 ```
 
-1. duster quét thư mục **home** của bạn và hiện tiến độ (số file, dung lượng, tốc độ).
-2. Quét xong, bạn ở tab **Browse**: các thư mục nặng nhất nằm trên cùng. Dùng `↑ ↓` để chọn,
-   `Enter` để vào trong, `←` để quay ra.
-3. Bấm `2` để sang tab **Junk**. Cột trái là các nhóm rác kèm tổng dung lượng.
-4. Bấm `Enter` để vào danh sách, `Space` để đánh dấu từng mục (hoặc `a` để đánh dấu tất cả).
-5. Bấm `d`. Một hộp xác nhận hiện ra liệt kê những gì sắp xóa:
-   - `y`: chuyển vào **Thùng rác** (an toàn, khôi phục được),
-   - `D` (Shift + d): **xóa vĩnh viễn**, giải phóng dung lượng ngay,
-   - `n`: hủy.
-6. Bấm `q` để thoát.
+1. duster scans your **home folder** and shows live progress (files, size, speed).
+2. When the scan finishes you are in the **Browse** tab, with the largest folders on top.
+   Move with `j`/`k`, open a folder with `l` (or `Enter`), go back with `h` (or `-`).
+3. Press `gt` to go to the **Junk** tab. The left column lists the junk categories and their sizes.
+4. Press `l` to move into the item list. Mark items with `Space`, mark a range with `V` + `j`,
+   or mark everything with `a`.
+5. Press `dd`. A confirmation dialog lists exactly what will be removed:
+   - `y`: move to the **Trash** (safe, recoverable),
+   - `D`: **delete permanently** and free the space now,
+   - `n` / `Esc`: cancel.
+6. Press `q` (or `ZZ`, or `:q`) to quit.
 
-> 💡 Muốn thử mà không sợ mất gì? Chạy `duster --dry-run`, hoặc `make demo` để tạo một thư mục rác giả rồi tập dọn trên đó.
+> 💡 Want to practice without risk? Run `duster --dry-run`, or `make demo` to generate a throw-away
+> folder full of fake junk.
+
+In Neovim: run `:Duster` (scans the current working directory) or `:Duster ~`.
 
 ---
 
-## Hướng dẫn sử dụng chi tiết
+## User guide
 
-### Giao diện
+### Screen layout
 
 ```
-╭ 🧹 duster /Users/me ──────────────────────────╮  ← thư mục đang quét
-│ ████████ Disk /  206 GB / 252 GB (82%, 46 GB free)  ← ổ đĩa chứa thư mục này
-│ ██       RAM  6.5 GB / 16 GB                  │  ← bộ nhớ RAM
-╰───────────────────────────────────────────────╯
-  1 Browse │ 2 Junk (6.3 GB) │ 3 Large files      ← tab (số trong ngoặc = tổng rác tìm được)
-╭ ... nội dung tab ... ─────────────────────────╮
-╰───────────────────────────────────────────────╯
- ↑↓ move  ⏎ open  ← back  Space mark …           ← gợi ý phím
- ● 3 marked (2.7 GB)  freed 1.2 GB  in Trash 400 MB  Deleted 2 item(s)…   ← trạng thái
+╭ 🧹 duster /Users/me ───────────────────────────╮  ← scanned folder
+│ ████████ Disk /  206 GB / 252 GB (82%, 46 GB free)  ← disk that holds it
+│ ██       RAM  6.5 GB / 16 GB                   │  ← memory
+╰────────────────────────────────────────────────╯
+  1 Browse │ 2 Junk (6.3 GB) │ 3 Large files       ← tabs (junk total in brackets)
+╭ … tab content … ───────────────────────────────╮
+╰────────────────────────────────────────────────╯
+ j/k move  l/h open/back  Space mark  V visual …   ← key hints
+ -- VISUAL LINE -- ● 3 marked (2.7 GB)  freed 1.2 GB   3j   4/12   ← status line
 ```
 
-Dòng trạng thái cuối cùng cho biết:
+The status line (the last line) shows, from left to right:
 
-- **● N marked (X)**: số mục đang đánh dấu và tổng dung lượng của chúng.
-- **freed X**: tổng dung lượng đã **xóa vĩnh viễn** trong phiên này (thực sự được giải phóng).
-- **in Trash X**: tổng dung lượng đã **chuyển vào Thùng rác** (chưa giải phóng tới khi bạn dọn Thùng rác).
-- Kết quả thao tác gần nhất (hoặc lỗi nếu có).
+- **`-- VISUAL LINE --`** while in visual mode.
+- **`● N marked (X)`**: how many items are marked and their total size.
+- **`freed X`**: space **permanently deleted** this session (really freed).
+- **`in Trash X`**: space **moved to the Trash** this session (not freed until you empty the Trash).
+- The result of the last action, a search message or an error (`E486: Pattern not found…`).
+- On the right: the pending count/operator (Vim's *showcmd*, e.g. `3d`) and the cursor position (`4/12`).
 
-### Tab 1: Browse, duyệt thư mục
+When you type `/`, `?` or `:`, the status line turns into a command line, just like in Vim.
 
-Mỗi dòng gồm: dấu đánh dấu `●`, **dung lượng**, **% so với thư mục cha**, **thanh tỷ lệ**, **tên**
-(thư mục có dấu `/`) và **số file** bên trong.
+### Browse tab
 
-Màu sắc theo % chiếm dụng: 🔴 ≥ 50% · 🟠 ≥ 20% · 🟡 ≥ 5% · 🟢 < 5%.
+Each row shows a mark `●`, the **size**, the **percentage of the parent folder**, a **bar**, the **name**
+(folders end with `/`) and the **number of files** inside.
 
-- `Enter` / `→` / `l`: vào thư mục. `←` / `h` / `Backspace` / `Esc`: quay ra (con trỏ quay về thư mục vừa thoát).
-- `s`: đổi sắp xếp giữa **dung lượng** và **tên**.
-- `o`: mở vị trí đó trong Finder (macOS) / trình quản lý file (Linux).
-- `[no access]`: thư mục không đọc được (thiếu quyền), dung lượng của nó không được tính.
+Colors follow the share of the parent: 🔴 ≥ 50% · 🟠 ≥ 20% · 🟡 ≥ 5% · 🟢 < 5%.
 
-![Browse code](docs/screenshots/2-browse-code.png)
+- `l` / `Enter` / `→`: open a folder. `h` / `-` / `Backspace` / `←`: parent folder (the cursor lands
+  back on the folder you came from).
+- `s` or `:sort name` / `:sort size`: change the sort order.
+- `o` / `gx`: reveal in Finder (macOS) or your file manager (Linux).
+- `[no access]` marks a folder that could not be read (missing permissions). Its size is not counted.
 
-### Tab 2: Junk, rác có thể xóa
 
-![Junk](docs/screenshots/3-junk.png)
+### Junk tab
 
-- **Cột trái: Categories.** "All junk" và từng nhóm, với tổng dung lượng và số mục.
-  Dùng `↑ ↓` để lọc theo nhóm. Khung **Info** bên dưới giải thích nhóm đó là gì, xóa có ảnh hưởng gì.
-- **Cột phải: danh sách mục.** Bấm `Enter` / `→` để chuyển sang cột này, `←` để quay lại cột nhóm.
-- `Space` để đánh dấu, `a` để đánh dấu tất cả mục trong nhóm đang xem.
-- `f` (hoặc `Enter` khi đang ở cột phải): nhảy tới mục đó trong tab Browse để xem kỹ bên trong trước khi xóa.
+![Junk](docs/screenshots/2-junk-visual.png)
 
-Xem danh sách đầy đủ ở phần [duster coi những gì là "rác"?](#duster-coi-những-gì-là-rác).
+- **Left: categories.** "All junk" plus one row per category, with total size and item count.
+  Move with `j`/`k` to filter. The **Info** box explains what the category is and what deleting it means.
+- **Right: items.** `l` / `Enter` moves focus into this list; `h` goes back to the categories.
+- `Space` marks, `V` starts a visual selection, `a` marks everything in the current category.
+- `f` (or `Enter` while in the item list) jumps to the item in the Browse tab so you can inspect it before deleting.
 
-### Tab 3: Large files, file lớn nhất
+See [What counts as junk?](#what-counts-as-junk) for the full list of rules.
 
-![Large files](docs/screenshots/6-large.png)
+### Large files tab
 
-300 file lớn nhất trong toàn bộ cây: video cũ, file `.iso`/`.dmg` đã cài xong, file backup, model ML…
-Đánh dấu bằng `Space` và xóa như bình thường; `f` / `Enter` để xem file đó nằm trong thư mục nào.
+![Large files](docs/screenshots/4-large-search.png)
 
-### Đánh dấu và xóa
+The 300 biggest files in the whole tree: old videos, installers (`.iso`, `.dmg`, `.xip`), backups,
+ML models… Search with `/` (`/mp4`, `/dmg`), mark and delete as usual. `f` / `Enter` shows where the file lives.
 
-![Confirm](docs/screenshots/5-confirm.png)
+### Marking and deleting
 
-1. **Đánh dấu** bằng `Space` ở bất kỳ tab nào. Dấu đánh dấu được giữ khi chuyển tab, nên bạn có thể
-   đánh dấu vài mục ở Junk, thêm vài file ở Large files, rồi xóa một lần.
-   - `a`: đánh dấu / bỏ đánh dấu tất cả mục đang hiển thị.
-   - `u` hoặc `Esc`: bỏ toàn bộ đánh dấu.
-2. **Bấm `d`** (hoặc `Delete`). Nếu không có gì được đánh dấu, duster xóa **mục đang chọn**.
-3. **Xác nhận** trong hộp thoại (liệt kê tối đa 8 mục đầu và tổng dung lượng):
+![Confirm](docs/screenshots/3-confirm.png)
 
-   | Phím | Hành động |
+1. **Select** what to delete, in any of these ways:
+   - `Space`: mark/unmark the current row (`5 Space` marks 5 rows). Marks survive tab switches,
+     so you can mark some junk, add a few large files, and delete everything at once.
+   - `V` (or `v`): start a **visual line selection**, extend it with any motion (`j`, `5j`, `G`, `/pat`…).
+     Then press `Space` to mark the range, or `d` to delete it directly.
+   - `a`: mark/unmark every visible item. `u`: clear all marks. `Esc`: leave visual mode,
+     then clear the search highlight, then clear marks.
+2. **Delete** with `dd`, `x`, `D` or `Delete`:
+   - in visual mode → the selected range;
+   - otherwise, if anything is marked → all marked items;
+   - otherwise → the current row (`3dd` = 3 rows from the cursor).
+3. **Confirm** in the dialog (it lists the first 8 items and the total size):
+
+   | Key | Action |
    |---|---|
-   | `y` / `Enter` / `t` | Chuyển vào **Thùng rác** (macOS Trash / Linux `~/.local/share/Trash`). Khôi phục được. |
-   | `D` (Shift + d) | **Xóa vĩnh viễn**. Giải phóng dung lượng ngay, **không khôi phục được**. |
-   | `n` / `Esc` | Hủy. |
+   | `y` / `Enter` / `t` | Move to the **Trash** (macOS Trash, Linux `~/.local/share/Trash`). Recoverable. |
+   | `D` | **Delete permanently**. Frees the space immediately and **cannot be undone**. |
+   | `n` / `Esc` / `q` | Cancel. |
 
-4. Sau khi xóa, cây thư mục, danh sách Junk và Large files được **cập nhật ngay**, không cần quét lại.
-   Bấm `r` nếu muốn quét lại từ đầu (ví dụ sau khi bạn thay đổi file bên ngoài).
+4. The tree, the junk list and the large-file list update **immediately**, with no rescan.
+   Press `r` (or `:e`) to rescan from scratch after changing files outside duster.
+
+### Opening and yanking files
+
+- `e` opens the selected **file**:
+  - standalone: in `$VISUAL` / `$EDITOR` (default `vi`). duster suspends and comes back when you quit the editor;
+  - inside the Neovim plugin: duster closes and the file opens in Neovim (with `open_cmd`, see below).
+  - Files over **50 MB** need a second `e`, so you don't freeze your editor on a 5 GB video by accident.
+- `yy` / `Y` **yanks the absolute path** to the system clipboard (`3yy` / visual `y` yank several paths,
+  one per line). This uses the OSC 52 escape sequence and works in iTerm2, WezTerm, kitty, Alacritty, Ghostty,
+  Windows Terminal, over SSH, inside tmux (`set -g set-clipboard on`) and inside Neovim's terminal.
+  (macOS Terminal.app does not support OSC 52.)
 
 ---
 
-## Tùy chọn dòng lệnh
+## Vim keybindings
+
+Press `g?` (or `F1`, or `:help`) inside duster to see this list.
+
+![Help](docs/screenshots/5-help.png)
+
+**Motions** (all accept a count, e.g. `5j`, `3Ctrl-d`):
+
+| Keys | Action |
+|---|---|
+| `j` `k` / `↓` `↑` / `Ctrl-n` `Ctrl-p` | Down / up |
+| `gg` / `G` | First / last row. `5G` or `5gg`: row 5 |
+| `Ctrl-d` / `Ctrl-u` | Half page down / up |
+| `Ctrl-f` / `Ctrl-b` / `PgDn` / `PgUp` | Page down / up |
+| `Ctrl-e` / `Ctrl-y` | Scroll the view one row (cursor stays on screen) |
+| `H` / `M` / `L` | Top / middle / bottom row of the view (`3H`: 3rd from top) |
+| `zz` / `zt` / `zb` | Scroll so the cursor row is centered / at the top / at the bottom |
+| `l` / `Enter` / `→` | Open folder. In Junk / Large: reveal the item in the Browse tab |
+| `h` / `-` / `Backspace` / `←` | Parent folder. In Junk: back to the category list |
+| `gt` / `gT` / `{n}gt` | Next / previous / n-th tab (`3gt` = Large files) |
+| `Tab` / `Shift-Tab` | Next / previous tab |
+| `Home` / `End` | First / last row |
+
+**Search:**
+
+| Keys | Action |
+|---|---|
+| `/pattern` `Enter` | Search forward in the current list |
+| `?pattern` `Enter` | Search backward |
+| `n` / `N` | Next / previous match (wraps around, like `wrapscan`) |
+| `Esc` / `:noh` | Clear the match highlight |
+
+Search is a substring match with **smartcase**: case-insensitive unless the pattern contains an uppercase letter.
+Matches are underlined. In the prompt, `Ctrl-u` clears the line, `Ctrl-w` deletes a word, and `Backspace` on an
+empty prompt cancels it.
+
+**Operators, visual mode and marks:**
+
+| Keys | Action |
+|---|---|
+| `Space` | Mark / unmark (`5 Space` = 5 rows) |
+| `V` / `v` | Visual line mode. Extend with any motion; `Esc` / `V` leaves |
+| `d` (visual) / `dd` / `x` / `D` / `Del` | Delete: visual range, else marks, else `count` rows |
+| `y` (visual) / `yy` / `Y` | Yank absolute path(s) to the clipboard |
+| `a` | Mark / unmark all visible items |
+| `u` | Clear all marks |
+
+**Other:**
+
+| Keys | Action |
+|---|---|
+| `e` | Edit the file in `$EDITOR` (or open it in Neovim when running from the plugin) |
+| `o` / `gx` | Reveal in Finder / file manager |
+| `f` | Find the selected Junk / Large item in the Browse tab |
+| `s` | Toggle sort: size ↔ name |
+| `r` / `R` / `Ctrl-l` | Rescan |
+| `g?` / `F1` | Help |
+| `q` / `ZZ` / `ZQ` / `Ctrl-c` | Quit (while scanning, `q` / `Esc` stops the scan and shows the partial result) |
+
+> **Coming from duster 0.1?** The number keys `1` `2` `3` are now **counts** (as in Vim); switch tabs with
+> `gt`, `{n}gt` or `Tab`. Delete is `dd` (or `x`) instead of a single `d`, and help moved from `?` to `g?`,
+> because `?` now searches backward.
+
+---
+
+## Ex commands
+
+Type `:` and then the command, followed by `Enter`.
+
+![Command line](docs/screenshots/6-cmdline.png)
+
+| Command | Action |
+|---|---|
+| `:q` `:q!` `:qa` `:wq` `:x` | Quit |
+| `:{n}` | Go to row *n* (e.g. `:20`) |
+| `:sort size` / `:sort name` | Sort the Browse list |
+| `:noh` | Clear the search highlight |
+| `:e` / `:rescan` | Rescan |
+| `:d` / `:delete` | Delete (same as `dd`) |
+| `:tabn [n]` / `:tabp` / `:tabfirst` / `:tablast` | Switch tabs |
+| `:marks` | Show the number and total size of marked items |
+| `:h` / `:help` | Help |
+
+Unknown commands report `E492: Not an editor command`.
+
+---
+
+## Command-line options
 
 ```
 duster [OPTIONS] [PATH]
 ```
 
-| Tùy chọn | Ý nghĩa |
+| Option | Meaning |
 |---|---|
-| `PATH` | Thư mục cần quét. Mặc định: thư mục home (`$HOME`). |
-| `-x`, `--one-file-system` | Không đi sang ổ đĩa / mount khác (như `du -x`). Nên dùng khi quét `/`. |
-| `-n`, `--dry-run` | Chế độ thử: mọi thao tác xóa chỉ được mô phỏng, không file nào bị đụng tới. |
-| `-h`, `--help` | Trợ giúp. |
-| `-V`, `--version` | Phiên bản. |
+| `PATH` | Folder to scan. Default: your home folder (`$HOME`). |
+| `-x`, `--one-file-system` | Don't descend into other disks / mounts (like `du -x`). Recommended when scanning `/`. |
+| `-n`, `--dry-run` | Simulate deletes; nothing is ever touched. Shows `[DRY-RUN]` in the header. |
+| `--choose-file FILE` | Editor integration: when a file is opened with `e`, write its path to `FILE` and exit instead of launching `$EDITOR`. Used by the Neovim plugin; handy for scripts. |
+| `-h`, `--help` | Help. |
+| `-V`, `--version` | Version. |
 
-Ví dụ:
+Examples:
 
 ```bash
-duster                     # quét home
-duster ~/code              # chỉ quét thư mục code: tìm node_modules / target cũ
-duster ~/Library           # macOS: xem cache, dữ liệu app, Xcode
-duster -x /                # cả ổ hệ thống, không sang ổ ngoài
-sudo duster -x /           # cả ổ, kể cả thư mục chỉ root đọc được (cẩn thận khi xóa!)
-duster --dry-run ~         # chỉ xem, không xóa
+duster                     # your home folder
+duster ~/code              # find old node_modules / target folders
+duster ~/Library           # macOS: caches, app data, Xcode
+duster -x /                # the whole system disk, without external drives
+sudo duster -x /           # including folders only root can read (be careful!)
+duster --dry-run ~         # look, don't touch
+```
+
+Pick a file from a shell script:
+
+```bash
+f=$(mktemp); duster --choose-file "$f" ~/Downloads && [ -s "$f" ] && open "$(cat "$f")"
 ```
 
 ---
 
-## Bảng phím tắt
+## Neovim plugin guide
 
-Bấm `?` trong app để xem bảng này.
+![duster in Neovim](docs/screenshots/8-neovim.png)
 
-| Phím | Chức năng |
+### Commands
+
+| Command | Action |
 |---|---|
-| `↑` `↓` / `j` `k` | Di chuyển lên / xuống |
-| `PgUp` `PgDn` | Nhảy 15 dòng |
-| `g` `G` / `Home` `End` | Lên đầu / xuống cuối danh sách |
-| `Enter` `→` `l` | Mở thư mục · (Junk/Large) xem mục trong cây |
-| `←` `h` `Backspace` | Lên thư mục cha · (Junk) quay lại cột nhóm |
-| `1` `2` `3` / `Tab` | Chuyển tab Browse / Junk / Large files |
-| `Space` | Đánh dấu / bỏ đánh dấu |
-| `a` | Đánh dấu / bỏ đánh dấu tất cả mục đang hiển thị |
-| `u` | Bỏ mọi đánh dấu |
-| `Esc` | Bỏ đánh dấu (nếu có) · nếu không: lên thư mục cha |
-| `d` / `Delete` | Xóa các mục đã đánh dấu (hoặc mục đang chọn) |
-| `y` / `D` / `n` | (trong hộp xác nhận) Thùng rác / Xóa vĩnh viễn / Hủy |
-| `f` | (Junk/Large) Tìm mục trong tab Browse |
-| `s` | Sắp xếp theo dung lượng ↔ tên |
-| `o` | Mở trong Finder / trình quản lý file |
-| `r` | Quét lại |
-| `?` | Trợ giúp |
-| `q` / `Ctrl-C` | Thoát (khi đang quét: `q`/`Esc` dừng quét và xem kết quả một phần) |
+| `:Duster [dir]` | Open duster in a floating window. Without an argument it scans `default_path` (the current working directory by default). Accepts `~`, `%:h`, relative paths; a file path scans its folder. |
+| `:DusterInstall [method]` | Build or download the binary. `method` is `auto` (default: cargo if available, otherwise download), `cargo` or `download`. |
+| `:checkhealth duster` | Check the Neovim version, the binary, and the build tools. |
+| `:h duster` | Full documentation inside Neovim. |
+
+Inside the window you use duster normally. Press `e` (or `Enter` on a file in Browse) to close duster and open
+that file in Neovim. Press `q` to close without opening anything. `Esc` is passed through to duster even if you
+have a terminal-mode `<Esc>` mapping.
+
+### Configuration
+
+All options with their defaults. You only need to pass the ones you want to change:
+
+```lua
+require("duster").setup({
+  -- Path to the duster binary. nil = auto-detect: plugin build (target/release or bin/),
+  -- then $PATH, then ~/.cargo/bin.
+  cmd = nil,
+  -- Extra command-line arguments, e.g. { "-x" }.
+  args = {},
+  -- Pass --dry-run: never delete anything.
+  dry_run = false,
+  -- Pass -x: stay on one filesystem.
+  one_file_system = false,
+  -- How to open a file picked with `e`: "edit", "split", "vsplit", "tabedit", "drop".
+  open_cmd = "edit",
+  -- Folder scanned by :Duster without an argument: "cwd", "home", or a function returning a path.
+  default_path = "cwd",
+  window = {
+    width = 0.9,    -- fraction of the editor (<= 1) or number of columns (> 1)
+    height = 0.85,  -- fraction of the editor (<= 1) or number of lines (> 1)
+    border = "rounded", -- "single", "double", "solid", "shadow", "none", …
+    title = " duster ",
+    winblend = 0,
+    winhighlight = "NormalFloat:Normal,FloatBorder:FloatBorder",
+  },
+})
+```
+
+### Keymaps
+
+The plugin doesn't create any global keymaps. Add your own:
+
+```lua
+vim.keymap.set("n", "<leader>du", "<cmd>Duster<cr>", { desc = "Disk usage (cwd)" })
+vim.keymap.set("n", "<leader>dU", "<cmd>Duster ~<cr>", { desc = "Disk usage (home)" })
+vim.keymap.set("n", "<leader>dp", function()
+  require("duster").open(vim.fn.expand("%:p:h"))
+end, { desc = "Disk usage (current file's folder)" })
+-- or map the <Plug> mapping:
+vim.keymap.set("n", "<leader>du", "<Plug>(duster)")
+```
+
+### Lua API
+
+```lua
+require("duster").setup(opts)            -- configure
+require("duster").open(path?)            -- open the floating window
+require("duster").binary()               -- resolved binary path, or nil
+require("duster").install({ sync?, method? }) -- build/download the binary
+```
 
 ---
 
-## duster coi những gì là "rác"?
+## What counts as junk?
 
-Chỉ những thứ **tự tạo lại được**. duster **không bao giờ tự xóa**, bạn luôn phải đánh dấu và xác nhận.
+Only data that can be **regenerated**. duster **never deletes anything on its own**: you always mark and confirm.
 
-| Nhóm | Ví dụ thư mục được nhận diện | Xóa thì sao? |
+| Category | Folders detected | What happens if you delete it? |
 |---|---|---|
-| **App caches** | `~/.cache`, `~/Library/Caches`, `.cache` trong project | App tự tạo lại cache. Nên đóng app trước khi xóa. |
-| **Package manager caches** | `~/.npm/_cacache`, `~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`, `~/.gradle/wrapper`, `~/.m2/repository`, `~/go/pkg/mod`, `.pnpm-store`, `~/.yarn/cache`, `~/.bun/install`, `~/.cocoapods/repos`, `Library/Caches/{Homebrew,Yarn,pip,pnpm,CocoaPods}` | Package sẽ được tải lại khi cần (lần build sau chậm hơn). |
-| **node_modules** | mọi thư mục `node_modules` (không tính lồng nhau) | Chạy lại `npm install` / `pnpm i` / `yarn`. |
-| **Build outputs** | `target/` (chỉ khi cạnh đó có `Cargo.toml`), `build/` (khi có `build.gradle`, `CMakeLists.txt`, `pubspec.yaml`), `.gradle/` của project, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.angular`, `.dart_tool`, `DerivedData` | Build lại lần sau. |
-| **Python caches** | `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `.nox` | Python tự tạo lại. |
-| **Xcode data** | `~/Library/Developer/Xcode/{DerivedData, iOS DeviceSupport, watchOS DeviceSupport, Archives}`, `CoreSimulator/Caches` | Xcode build lại. ⚠️ `Archives` chứa bản build đã archive để nộp App Store, nên kiểm tra trước. |
-| **Logs** | `~/Library/Logs` | Chỉ là file log. |
-| **Trash** | `~/.Trash`, `.Trashes`, `~/.local/share/Trash` | Những thứ đã nằm trong thùng rác. Xóa ở đây (bằng `D`) mới thực sự giải phóng dung lượng. |
+| **App caches** | `~/.cache`, `~/Library/Caches`, `.cache` inside projects | Apps rebuild their caches. Quit the app first. |
+| **Package manager caches** | `~/.npm/_cacache`, `~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`, `~/.gradle/wrapper`, `~/.m2/repository`, `~/go/pkg/mod`, `.pnpm-store`, `~/.yarn/cache`, `~/.bun/install`, `~/.cocoapods/repos`, `Library/Caches/{Homebrew,Yarn,pip,pnpm,CocoaPods}` | Packages are downloaded again when needed (the next build is slower). |
+| **node_modules** | every `node_modules` folder (nested ones are not listed twice) | Run `npm install` / `pnpm i` / `yarn` again. |
+| **Build outputs** | `target/` (only next to a `Cargo.toml`), `build/` (next to `build.gradle`, `CMakeLists.txt` or `pubspec.yaml`), project `.gradle/`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.angular`, `.dart_tool`, `DerivedData` | Rebuilt on the next build. |
+| **Python caches** | `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `.nox` | Recreated automatically. |
+| **Xcode data** | `~/Library/Developer/Xcode/{DerivedData, iOS DeviceSupport, watchOS DeviceSupport, Archives}`, `CoreSimulator/Caches` | Xcode rebuilds them. ⚠️ `Archives` holds archived builds you may have submitted to the App Store, so check first. |
+| **Logs** | `~/Library/Logs` | Just log files. |
+| **Trash** | `~/.Trash`, `.Trashes`, `~/.local/share/Trash` | Already-trashed files. Deleting them here (with `D`) really frees the space. |
 
-Những thứ **không** bị coi là rác: thư mục `target/` hay `build/` không có file dự án đi kèm, `venv`,
-`dist`, tài liệu, ảnh, video… (video/ảnh lớn sẽ hiện ở tab Large files để bạn tự quyết).
-
----
-
-## An toàn khi xóa
-
-- **Luôn hỏi xác nhận**, liệt kê rõ những gì sẽ xóa và tổng dung lượng.
-- **Mặc định là Thùng rác** (`y`/`Enter`), khôi phục được. Muốn xóa vĩnh viễn phải bấm **Shift + D**.
-- Không thể xóa chính thư mục gốc đang quét.
-- Nếu đánh dấu cả thư mục cha lẫn con, chỉ thư mục cha được xóa (không xóa trùng).
-- **Không đi theo symlink**: xóa một symlink chỉ xóa cái link, không đụng tới thư mục nó trỏ tới.
-- Mục nào xóa thất bại (thiếu quyền, file đang bị khóa…) sẽ được báo lỗi ở thanh trạng thái và vẫn được giữ nguyên.
-- `--dry-run` cho phép tập dượt toàn bộ quy trình mà không xóa gì.
+**Not** considered junk: a `target/` or `build/` folder without a matching project file, `venv`, `dist`, documents,
+photos, videos… Big media files show up in the Large files tab so you can decide yourself.
 
 ---
 
-## Câu hỏi thường gặp / xử lý sự cố
+## Safety
 
-**Đã xóa mà dung lượng ổ đĩa không giảm?**
-Bạn đã chọn "Move to Trash" (`y`). File chỉ được chuyển vào Thùng rác. Hãy dọn Thùng rác (Finder → Empty Trash),
-hoặc trong duster vào tab Junk → nhóm **Trash** → đánh dấu → `d` → `D`. Lần sau dùng `D` nếu chắc chắn.
-Ngoài ra trên macOS, APFS snapshot của Time Machine có thể giữ dung lượng thêm một thời gian:
-`tmutil listlocalsnapshots /`.
-
-**Nhiều thư mục hiện `[no access]` / thiếu dung lượng trong `~/Library`?**
-macOS chặn truy cập. Cấp **Full Disk Access** cho app terminal (xem phần [Cài đặt](#cài-đặt)), rồi khởi động lại terminal.
-Với thư mục hệ thống trên Linux/macOS, chạy `sudo duster -x /`.
-
-**Số liệu khác với Finder / "Get Info"?**
-duster đo dung lượng thực chiếm trên đĩa (giống `du`), Finder thường hiện kích thước logic. File nén/sparse
-và file nhỏ hơn 1 block sẽ chênh lệch; hard link chỉ được tính một lần.
-
-**Quét `/` mất lâu hoặc vào cả ổ ngoài / ổ mạng?**
-Dùng `-x` để chỉ quét trong một ổ. Khi đang quét, bấm `q` để dừng và duyệt kết quả một phần.
-
-**Màu sắc / ký tự hiển thị lỗi?**
-Dùng terminal hỗ trợ Unicode và 256 màu (iTerm2, WezTerm, Alacritty, Kitty, Terminal.app đều được).
-Cửa sổ nên rộng ít nhất ~100 cột.
-
-**macOS hỏi "Terminal wants to control Finder"?**
-duster chuyển file vào Thùng rác thông qua Finder (để "Put Back" hoạt động). Bấm **OK** một lần là xong.
-Nếu lỡ từ chối: *System Settings → Privacy & Security → Automation → bật Finder cho app terminal*.
-
-**Lỡ xóa nhầm?**
-Nếu dùng `y`, mở Thùng rác và "Put Back". Nếu đã xóa vĩnh viễn bằng `D` thì chỉ còn cách khôi phục từ backup
-(Time Machine…).
+- **Always asks for confirmation**, listing what will be deleted and the total size.
+- **Trash is the default** (`y` / `Enter`) and is recoverable. Permanent deletion needs an explicit **`D`**.
+- The scanned root folder itself can never be deleted.
+- If you mark both a folder and something inside it, only the folder is deleted (no double delete).
+- **Symlinks are never followed**: deleting a symlink removes the link, not its target.
+- Failed deletes (permissions, locked files…) are reported in the status line, and those items stay in the list.
+- Opening a file over 50 MB in an editor requires pressing `e` twice.
+- `--dry-run` (or `dry_run = true` in Neovim) lets you rehearse the whole workflow safely.
 
 ---
 
-## Gỡ cài đặt
+## FAQ & troubleshooting
+
+**I deleted files but the free space didn't change.**
+You chose "Move to Trash" (`y`), which only moves files. Empty the Trash (Finder → Empty Trash), or in duster go to
+Junk → **Trash**, mark it and delete with `dd` → `D`. Use `D` directly next time if you are sure.
+On macOS, local Time Machine snapshots can also hold on to space for a while: `tmutil listlocalsnapshots /`.
+
+**Lots of `[no access]`, or `~/Library` looks too small.**
+macOS blocks access. Give your terminal **Full Disk Access** (see [Installation](#installation)) and restart it.
+For system folders on macOS or Linux, run `sudo duster -x /`.
+
+**Sizes differ from Finder's "Get Info".**
+duster reports real disk usage (like `du`); Finder often shows the logical size. Compressed, sparse and very small
+files differ, and hard links are counted once.
+
+**Scanning `/` is slow, or goes into external or network drives.**
+Use `-x` to stay on one disk. While scanning, press `q` to stop and browse the partial result.
+
+**`yy` doesn't copy anything.**
+Your terminal must support OSC 52 (most modern ones do; macOS Terminal.app doesn't). In tmux add
+`set -g set-clipboard on`. The path is also shown in the status line.
+
+**macOS asks "Terminal wants to control Finder".**
+duster moves files to the Trash through Finder so that "Put Back" works. Click **OK** once. If you denied it:
+*System Settings → Privacy & Security → Automation → enable Finder for your terminal*.
+
+**Neovim: "duster binary not found".**
+Run `:DusterInstall`, or install the CLI with `cargo install --git https://github.com/duong1521991/duster`, or set
+`cmd = "/path/to/duster"`. Then check `:checkhealth duster`. If your plugin manager's build step failed (for example
+Rust wasn't installed yet), just run `:DusterInstall` again.
+
+**Neovim: the floating window has a strange background color.**
+Adjust `window.winhighlight`. The default maps `NormalFloat` to `Normal` so the TUI gets your editor's background.
+
+**Colors or box characters look broken.**
+Use a terminal with Unicode and 256-color support; any modern terminal works. A window at least ~100 columns wide is recommended.
+
+**I deleted something by mistake.**
+If you used `y`, open the Trash and use "Put Back". After a permanent `D` delete, only a backup (Time Machine…) can help.
+
+---
+
+## Uninstall
 
 ```bash
 cargo uninstall duster
 ```
 
-duster không tạo file cấu hình hay dữ liệu nào khác.
+For the Neovim plugin, remove it from your plugin manager's spec (the binary lives inside the plugin folder).
+duster creates no config files or other data.
 
 ---
 
-## Phát triển
+## Development
 
 ```bash
 git clone https://github.com/duong1521991/duster && cd duster
-cargo run -- ~/code        # chạy bản debug
-make test                  # chạy toàn bộ test
+cargo run -- ~/code        # run a debug build
+make test                  # Rust unit + end-to-end tests
+make test-nvim             # headless Neovim plugin test (needs nvim >= 0.9)
 make lint                  # rustfmt --check + clippy -D warnings
-make demo                  # tạo /tmp/duster-demo đầy rác giả và mở bằng --dry-run
-make release               # binary tối ưu: target/release/duster
+make demo                  # create /tmp/duster-demo full of fake junk and open it with --dry-run
+make release               # optimized binary: target/release/duster
 ```
 
-Cấu trúc mã nguồn:
+Source layout:
 
 ```
 src/
-  main.rs     CLI (clap), khởi tạo terminal, vòng lặp sự kiện
-  scanner.rs  quét song song (rayon), cây dung lượng, xóa node và cập nhật kích thước lên các cấp cha
-  junk.rs     luật nhận diện rác, top file lớn nhất
-  app.rs      trạng thái app, xử lý phím, luồng quét / xóa chạy nền
-  ui.rs       giao diện (ratatui)
+  main.rs       CLI (clap), terminal setup, event loop, $EDITOR + OSC 52 clipboard
+  scanner.rs    parallel scan (rayon), size tree, node removal with ancestor size updates
+  junk.rs       junk detection rules, largest-files list
+  app.rs        app state, Vim key handling (counts, operators, modes, ex commands), background jobs
+  ui.rs         rendering (ratatui)
+lua/duster/     Neovim plugin: init.lua (float + config), build.lua, health.lua
+plugin/         Neovim command definitions
+doc/duster.txt  Vim help file
+build.lua       auto-run by lazy.nvim to build the binary
+tests/          headless Neovim integration test
 ```
 
-Test (`cargo test`) gồm unit test cho scanner và luật nhận diện rác, cùng test end-to-end: dựng `App` thật trên
-thư mục tạm, giả lập bấm phím và kiểm tra file trên đĩa (xóa vĩnh viễn, hủy, dry-run, đánh dấu cha + con,
-symlink, hard link, quét lại, dừng quét…).
+Tests:
 
-Môi trường dev đi kèm:
+- `cargo test` runs scanner and junk-rule unit tests, plus end-to-end tests that drive a real `App` with Vim key
+  sequences (`keys(&mut app, "3j<CR>Vjd")`) on temporary folders and check the files on disk.
+- `tests/nvim_spec.lua` starts real Neovim, opens `:Duster`, types into the floating terminal, and checks that
+  the picked file opens in Neovim, that options work and that `:checkhealth` passes.
 
-- `rust-toolchain.toml`: stable + rustfmt + clippy.
-- `.devcontainer/`: mở bằng VS Code Dev Containers hoặc GitHub Codespaces là có sẵn môi trường.
-- `.github/workflows/ci.yml`: fmt + clippy + test trên Linux và macOS cho mọi push / PR.
-  Push tag dạng `v0.1.0` sẽ tự build binary macOS (arm64, x86_64) + Linux và đính kèm vào GitHub Release:
+The development environment comes with `rust-toolchain.toml` (stable + rustfmt + clippy), a `.devcontainer/` for
+VS Code / Codespaces, and GitHub Actions CI. CI runs fmt, clippy and tests on Linux and macOS, plus the Neovim
+test on 0.9.5, 0.10, stable and nightly. Pushing a `v*` tag builds macOS (arm64, x86_64) and Linux binaries and
+attaches them to a GitHub Release, which is what `:DusterInstall download` fetches:
 
-  ```bash
-  git tag v0.1.0 && git push origin v0.1.0
-  ```
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
 
 ## License
 

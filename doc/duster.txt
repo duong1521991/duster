@@ -1,0 +1,286 @@
+*duster.txt*  Terminal disk cleaner with Vim keybindings
+
+                                                 *duster* *duster.nvim*
+
+Author:   duster contributors
+License:  MIT
+Homepage: https://github.com/duong1521991/duster
+
+==============================================================================
+CONTENTS                                                     *duster-contents*
+
+  1. Introduction ............................ |duster-introduction|
+  2. Requirements ............................ |duster-requirements|
+  3. Installation ............................ |duster-installation|
+  4. Commands ................................ |duster-commands|
+  5. Configuration ........................... |duster-configuration|
+  6. Lua API ................................. |duster-api|
+  7. Using duster ............................ |duster-usage|
+  8. Keys .................................... |duster-keys|
+  9. Ex commands ............................. |duster-ex-commands|
+ 10. Junk rules .............................. |duster-junk|
+ 11. Troubleshooting ......................... |duster-troubleshooting|
+
+==============================================================================
+1. INTRODUCTION                                          *duster-introduction*
+
+duster is a fast terminal UI that shows what takes space on your disk, finds
+regenerable junk (caches, node_modules, build outputs, Xcode data, trash...)
+and deletes it safely. It is driven with Vim motions.
+
+This plugin opens duster in a floating terminal window. A file you pick with
+`e` opens in Neovim.
+
+==============================================================================
+2. REQUIREMENTS                                          *duster-requirements*
+
+- Neovim 0.9 or newer.
+- One of:
+  - `cargo` (Rust 1.88+) to build the binary, or
+  - `curl` and `tar` to download a prebuilt release (macOS arm64/x86_64,
+    Linux x86_64), or
+  - a `duster` binary already on your $PATH.
+
+==============================================================================
+3. INSTALLATION                                          *duster-installation*
+
+lazy.nvim (the repo's `build.lua` builds the binary automatically): >lua
+    {
+      "duong1521991/duster",
+      cmd = { "Duster", "DusterInstall" },
+      keys = { { "<leader>du", "<cmd>Duster<cr>", desc = "Disk usage" } },
+      opts = {},
+    }
+<
+packer.nvim: >lua
+    use({ "duong1521991/duster", run = "cargo build --release" })
+<
+vim-plug: >vim
+    Plug 'duong1521991/duster', { 'do': 'cargo build --release' }
+<
+paq-nvim / pckr.nvim: >lua
+    { "duong1521991/duster", build = "cargo build --release" } -- paq
+    { "duong1521991/duster", run = "cargo build --release" }   -- pckr
+<
+mini.deps: >lua
+    local function build(args)
+      vim.fn.system({ "cargo", "build", "--release",
+        "--manifest-path", args.path .. "/Cargo.toml" })
+    end
+    MiniDeps.add({ source = "duong1521991/duster",
+      hooks = { post_install = build, post_checkout = build } })
+<
+Native packages: clone into a `pack/*/start` folder, then run
+|:DusterInstall| once and `:helptags ALL`.
+
+Verify the setup with: >vim
+    :checkhealth duster
+<
+==============================================================================
+4. COMMANDS                                                  *duster-commands*
+
+                                                                     *:Duster*
+:Duster [{dir}]         Open duster in a floating window and scan {dir}.
+                        Without {dir}, scans `default_path` (the current
+                        working directory by default). {dir} is expanded,
+                        so `~`, `%:h` and relative paths work. A file path
+                        scans the file's folder.
+                        If the window is already open, it is focused.
+
+                                                              *:DusterInstall*
+:DusterInstall [{method}]
+                        Build or download the binary into the plugin
+                        folder. {method} is one of:
+                          `auto`      cargo if available, else download
+                                      (default)
+                          `cargo`     `cargo build --release`
+                          `download`  latest GitHub release for this
+                                      platform
+
+                                                              *<Plug>(duster)*
+<Plug>(duster)          Normal-mode mapping that runs |:Duster|. Example: >lua
+                          vim.keymap.set("n", "<leader>du", "<Plug>(duster)")
+<
+==============================================================================
+5. CONFIGURATION                                        *duster-configuration*
+
+Call `setup()` only to change defaults. These are all the options and their
+default values: >lua
+
+    require("duster").setup({
+      -- Path to the binary. nil = auto-detect: <plugin>/bin/duster,
+      -- <plugin>/target/release/duster, $PATH, ~/.cargo/bin/duster.
+      cmd = nil,
+      -- Extra command-line arguments, e.g. { "-x" }.
+      args = {},
+      -- Pass --dry-run: never delete anything.
+      dry_run = false,
+      -- Pass -x: stay on one filesystem.
+      one_file_system = false,
+      -- Command used to open a picked file: "edit", "split", "vsplit",
+      -- "tabedit", "drop".
+      open_cmd = "edit",
+      -- Folder for :Duster without argument: "cwd", "home" or a function
+      -- returning a path.
+      default_path = "cwd",
+      window = {
+        width = 0.9,      -- <= 1: fraction of the editor; > 1: columns
+        height = 0.85,    -- <= 1: fraction of the editor; > 1: lines
+        border = "rounded",
+        title = " duster ",
+        winblend = 0,
+        winhighlight = "NormalFloat:Normal,FloatBorder:FloatBorder",
+      },
+    })
+<
+==============================================================================
+6. LUA API                                                        *duster-api*
+
+require("duster").setup({opts})                            *duster.setup()*
+    Configure the plugin. See |duster-configuration|.
+
+require("duster").open({path})                              *duster.open()*
+    Open the floating window. {path} is optional.
+
+require("duster").binary()                                *duster.binary()*
+    Return the resolved binary path, or nil.
+
+require("duster").install({opts})                        *duster.install()*
+    Build or download the binary. {opts} fields:
+      `sync`    (boolean) block until done; errors are raised
+      `method`  "auto" | "cargo" | "download"
+
+==============================================================================
+7. USING DUSTER                                                *duster-usage*
+
+The window has three tabs:
+
+  Browse       The folder tree, largest items first, with size, percentage
+               of the parent folder and a bar.
+  Junk         Detected junk grouped by category (left) and the items of
+               the selected category (right). See |duster-junk|.
+  Large files  The 300 largest files in the tree.
+
+Typical workflow:
+  1. `gt` to the Junk tab, `l` to enter the item list.
+  2. Mark with `<Space>`, a range with `V` + motion, or everything with `a`.
+  3. `dd`, then confirm: `y` moves to the Trash, `D` deletes permanently,
+     `n` cancels.
+  4. `q` closes the window.
+
+Press `e` on a file (or <CR> on a file in Browse) to close duster and open
+the file in Neovim with `open_cmd`. Files larger than 50 MB need `e` twice.
+
+The status line shows the visual mode, the marked count and size, the space
+freed or moved to the Trash, messages, the pending count/operator and the
+cursor position.
+
+==============================================================================
+8. KEYS                                                          *duster-keys*
+
+Motions (accept a count) ~
+  j k  <Down> <Up>  CTRL-N CTRL-P   down / up
+  gg  G                             first / last row; {n}G, {n}gg: row {n}
+  CTRL-D  CTRL-U                    half page down / up
+  CTRL-F  CTRL-B  <PageDown> <PageUp>   page down / up
+  CTRL-E  CTRL-Y                    scroll the view one row
+  H  M  L                           top / middle / bottom of the view
+  zz  zt  zb                        cursor row to center / top / bottom
+  l  <CR>  <Right>                  open folder; Junk/Large: reveal in tree
+  h  -  <BS>  <Left>                parent folder; Junk: category list
+  gt  gT  {n}gt  <Tab>  <S-Tab>     next / previous / n-th tab
+  <Home>  <End>                     first / last row
+
+Search ~
+  /{pattern}<CR>  ?{pattern}<CR>    search forward / backward
+  n  N                              next / previous match (wraps)
+  <Esc>  :noh                       clear highlight
+  Matching is substring based with smartcase. In the prompt: CTRL-U clears,
+  CTRL-W deletes a word, <BS> on an empty prompt cancels.
+
+Operators and marks ~
+  <Space>                           mark / unmark ({n}<Space>: n rows)
+  V  v                              visual line mode
+  d (visual)  dd  x  D  <Del>       delete: visual range, else marks, else
+                                    {count} rows
+  y (visual)  yy  Y                 yank absolute path(s) (OSC 52)
+  a                                 mark / unmark all visible items
+  u                                 clear all marks
+  <Esc>                             leave visual, clear highlight, clear
+                                    marks (in that order)
+
+In the delete confirmation ~
+  y  <CR>  t                        move to Trash (recoverable)
+  D                                 delete permanently
+  n  <Esc>  q                       cancel
+
+Other ~
+  e                                 open file in Neovim / $EDITOR
+  o  gx                             reveal in Finder / file manager
+  f                                 find the Junk/Large item in Browse
+  s                                 sort by size / name
+  r  R  CTRL-L                      rescan
+  g?  <F1>                          help
+  q  ZZ  ZQ  CTRL-C                 quit (while scanning: stop the scan)
+
+==============================================================================
+9. EX COMMANDS                                            *duster-ex-commands*
+
+These are typed inside duster after `:`.
+
+  :q  :q!  :qa  :wq  :x             quit
+  :{n}                              go to row {n}
+  :sort size  :sort name            sort the Browse list
+  :noh                              clear search highlight
+  :e  :rescan                       rescan
+  :d  :delete                       delete (same as dd)
+  :tabn [n]  :tabp  :tabfirst  :tablast   switch tabs
+  :marks                            show marked count and size
+  :h  :help                         help
+
+==============================================================================
+10. JUNK RULES                                                   *duster-junk*
+
+Only regenerable data is listed, and nothing is deleted without
+confirmation.
+
+  App caches       ~/.cache, ~/Library/Caches, project .cache
+  Package caches   ~/.npm/_cacache, ~/.cargo/registry, ~/.cargo/git,
+                   ~/.gradle/caches, ~/.gradle/wrapper, ~/.m2/repository,
+                   ~/go/pkg/mod, .pnpm-store, ~/.yarn/cache, ~/.bun/install,
+                   ~/.cocoapods/repos, Library/Caches/{Homebrew,Yarn,pip,
+                   pnpm,CocoaPods}
+  node_modules     every node_modules folder (not nested twice)
+  Build outputs    target/ next to Cargo.toml; build/ next to build.gradle,
+                   CMakeLists.txt or pubspec.yaml; .next .nuxt .svelte-kit
+                   .turbo .parcel-cache .angular .dart_tool DerivedData
+  Python caches    __pycache__ .pytest_cache .mypy_cache .ruff_cache .tox
+                   .nox
+  Xcode data       DerivedData, iOS/watchOS DeviceSupport, Archives,
+                   CoreSimulator/Caches
+  Logs             ~/Library/Logs
+  Trash            ~/.Trash, .Trashes, ~/.local/share/Trash
+
+==============================================================================
+11. TROUBLESHOOTING                                   *duster-troubleshooting*
+
+"duster binary not found" ~
+  Run |:DusterInstall|, or `cargo install --git
+  https://github.com/duong1521991/duster`, or set `cmd`. Check with
+  `:checkhealth duster`.
+
+Space is not freed after deleting ~
+  `y` only moves files to the Trash. Empty it, or delete the Trash
+  category in the Junk tab with `D`.
+
+`yy` does not copy ~
+  The outer terminal must support OSC 52. In tmux: `set -g set-clipboard on`.
+
+Odd background color in the window ~
+  Change `window.winhighlight`.
+
+`<Esc>` leaves terminal mode instead of reaching duster ~
+  The plugin maps <Esc> to itself in the duster buffer. If another plugin
+  overrides it, use CTRL-[ instead.
+
+ vim:tw=78:ts=8:ft=help:norl:

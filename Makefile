@@ -1,4 +1,4 @@
-.PHONY: run build release test lint fmt install demo
+.PHONY: run build release test test-nvim lint fmt install demo
 
 run:        ## Run on your home folder (debug build)
 	cargo run --
@@ -8,6 +8,8 @@ release:    ## Optimised binary at target/release/duster
 	cargo build --release
 test:
 	cargo test
+test-nvim:  ## Headless Neovim plugin test (needs nvim >= 0.9)
+	cargo build --release && nvim --headless --clean -c "luafile tests/nvim_spec.lua"
 lint:
 	cargo fmt --check && cargo clippy --all-targets -- -D warnings
 fmt:

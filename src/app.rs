@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use sysinfo::{Disks, System};
 
 pub const LARGE_FILES: usize = 300;
+/// Files larger than this need `e` twice before they are opened in an editor.
+pub const EDIT_CONFIRM_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -189,6 +191,8 @@ pub struct App {
     pub pending_edit: Option<PathBuf>,
     /// Text to copy to the system clipboard via OSC 52; handled by the main loop.
     pub clipboard: Option<String>,
+    /// Large file waiting for a confirming second `e`.
+    edit_confirm: Option<PathBuf>,
 }
 
 impl App {
@@ -229,6 +233,7 @@ impl App {
             choose_file: None,
             pending_edit: None,
             clipboard: None,
+            edit_confirm: None,
         };
         app.start_scan();
         app
@@ -737,6 +742,22 @@ impl App {
             self.status = "Not a file — use Enter/l to open folders".into();
             return;
         }
+        // Opening a multi-GB file in an editor can freeze it: ask for a second `e`.
+        let size = self
+            .tree
+            .as_ref()
+            .and_then(|t| t.find(&rel))
+            .map_or(0, |n| n.size);
+        if size > EDIT_CONFIRM_BYTES && self.edit_confirm.as_ref() != Some(&rel) {
+            self.status = format!(
+                "{} is {} — press e again to open it in the editor",
+                rel.display(),
+                scanner::human(size)
+            );
+            self.edit_confirm = Some(rel);
+            return;
+        }
+        self.edit_confirm = None;
         if let Some(out) = &self.choose_file {
             match std::fs::write(out, abs.display().to_string()) {
                 Ok(()) => self.should_quit = true,
@@ -1706,6 +1727,25 @@ mod tests {
         assert_eq!(app.cwd, PathBuf::from("proj"));
         keys(&mut app, "-");
         assert_eq!(app.cwd, PathBuf::new());
+    }
+
+    #[test]
+    fn huge_files_need_e_twice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = fs::File::create(tmp.path().join("huge.bin")).unwrap();
+        // 60 MB of real blocks (fast: written once, sparse files would count 0).
+        let chunk = vec![1u8; 1 << 20];
+        let mut w = std::io::BufWriter::new(f);
+        for _ in 0..60 {
+            std::io::Write::write_all(&mut w, &chunk).unwrap();
+        }
+        drop(w);
+        let mut app = new_app(tmp.path(), true);
+        keys(&mut app, "e");
+        assert!(app.pending_edit.is_none());
+        assert!(app.status.contains("press e again"), "{}", app.status);
+        keys(&mut app, "e");
+        assert!(app.pending_edit.is_some());
     }
 
     #[test]

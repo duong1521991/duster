@@ -3,6 +3,7 @@
 use crate::junk::{self, Category, JunkItem};
 use crate::scanner::{self, Node, Progress, ScanOptions};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +42,22 @@ pub enum SortMode {
 pub enum JunkFocus {
     Categories,
     Items,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Normal,
+    /// Line-wise visual selection; the anchor is an index in the current list.
+    Visual {
+        anchor: usize,
+    },
+    /// Typing a `/` or `?` search pattern.
+    Search {
+        backward: bool,
+        input: String,
+    },
+    /// Typing an ex command after `:`.
+    Command(String),
 }
 
 pub enum Dialog {
@@ -149,6 +166,29 @@ pub struct App {
     /// Bytes moved to the Trash (not freed until the Trash is emptied).
     pub trashed: u64,
     pub should_quit: bool,
+
+    // Vim-style input state
+    pub mode: Mode,
+    /// Pending count prefix, e.g. the `5` in `5j`.
+    pub count: Option<usize>,
+    /// Pending first key of a two-key command (`g`, `d`, `y`, `z`, `Z`).
+    pub pending: Option<char>,
+    /// Last search pattern and its direction.
+    pub search: Option<(String, bool)>,
+    /// Whether matches of the last search are highlighted (`:noh` clears it).
+    pub search_hl: bool,
+    /// Rows visible in the active list (set by the UI every frame).
+    pub page: Cell<usize>,
+    /// Scroll offsets: browse, junk items, large files, junk categories.
+    pub offsets: [Cell<usize>; 4],
+
+    // Editor integration
+    /// `--choose-file`: write the chosen file path here and quit (used by the Neovim plugin).
+    pub choose_file: Option<PathBuf>,
+    /// File to open in `$EDITOR`; handled by the main loop.
+    pub pending_edit: Option<PathBuf>,
+    /// Text to copy to the system clipboard via OSC 52; handled by the main loop.
+    pub clipboard: Option<String>,
 }
 
 impl App {
@@ -179,6 +219,16 @@ impl App {
             freed: 0,
             trashed: 0,
             should_quit: false,
+            mode: Mode::Normal,
+            count: None,
+            pending: None,
+            search: None,
+            search_hl: false,
+            page: Cell::new(20),
+            offsets: Default::default(),
+            choose_file: None,
+            pending_edit: None,
+            clipboard: None,
         };
         app.start_scan();
         app
@@ -397,15 +447,6 @@ impl App {
         }
     }
 
-    fn toggle_mark(&mut self) {
-        if let Some((p, _)) = self.selected_item() {
-            if !self.marked.remove(&p) {
-                self.marked.insert(p);
-            }
-            self.move_sel(1);
-        }
-    }
-
     fn toggle_mark_all(&mut self) {
         let items = self.visible_items();
         if items.iter().all(|p| self.marked.contains(p)) {
@@ -425,52 +466,216 @@ impl App {
             .sum()
     }
 
-    fn move_sel(&mut self, delta: isize) {
-        let (sel, len) = match self.tab {
-            Tab::Browse => (
-                &mut self.selected,
-                self.tree
-                    .as_ref()
-                    .and_then(|t| t.find(&self.cwd))
-                    .map_or(0, |n| n.children.len()),
-            ),
-            Tab::Junk => match self.junk_focus {
-                JunkFocus::Categories => (&mut self.junk_cat, Category::ALL.len() + 1),
-                JunkFocus::Items => {
-                    let cat = if self.junk_cat == 0 {
-                        None
-                    } else {
-                        Some(Category::ALL[self.junk_cat - 1])
-                    };
-                    let len = self
-                        .junk
-                        .iter()
-                        .filter(|j| cat.is_none_or(|c| j.category == c))
-                        .count();
-                    (&mut self.junk_sel, len)
+    // ---------- Generic access to the active list ----------
+
+    /// Index into `offsets` for the list that currently has focus.
+    pub fn list_id(&self) -> usize {
+        match (self.tab, self.junk_focus) {
+            (Tab::Browse, _) => 0,
+            (Tab::Junk, JunkFocus::Items) => 1,
+            (Tab::Junk, JunkFocus::Categories) => 3,
+            (Tab::Large, _) => 2,
+        }
+    }
+
+    fn on_categories(&self) -> bool {
+        self.tab == Tab::Junk && self.junk_focus == JunkFocus::Categories
+    }
+
+    pub fn cur_len(&self) -> usize {
+        match self.tab {
+            Tab::Browse => self.current_node().map_or(0, |n| n.children.len()),
+            Tab::Junk if self.on_categories() => Category::ALL.len() + 1,
+            Tab::Junk => self.junk_items().len(),
+            Tab::Large => self.large.len(),
+        }
+    }
+
+    pub fn cur_sel(&self) -> usize {
+        match self.tab {
+            Tab::Browse => self.selected,
+            Tab::Junk if self.on_categories() => self.junk_cat,
+            Tab::Junk => self.junk_sel,
+            Tab::Large => self.large_sel,
+        }
+    }
+
+    fn set_sel(&mut self, i: usize) {
+        let i = i.min(self.cur_len().saturating_sub(1));
+        match self.tab {
+            Tab::Browse => self.selected = i,
+            Tab::Junk if self.on_categories() => {
+                if self.junk_cat != i {
+                    self.junk_sel = 0;
                 }
-            },
-            Tab::Large => (&mut self.large_sel, self.large.len()),
-        };
+                self.junk_cat = i;
+            }
+            Tab::Junk => self.junk_sel = i,
+            Tab::Large => self.large_sel = i,
+        }
+    }
+
+    /// Display labels of the active list (what `/` searches in).
+    fn cur_labels(&self) -> Vec<String> {
+        match self.tab {
+            Tab::Browse => self
+                .current_children()
+                .iter()
+                .map(|n| n.name_str())
+                .collect(),
+            Tab::Junk if self.on_categories() => std::iter::once("All junk".to_string())
+                .chain(Category::ALL.iter().map(|c| c.label().to_string()))
+                .collect(),
+            Tab::Junk => self
+                .junk_items()
+                .iter()
+                .map(|j| j.path.display().to_string())
+                .collect(),
+            Tab::Large => self
+                .large
+                .iter()
+                .map(|(p, _)| p.display().to_string())
+                .collect(),
+        }
+    }
+
+    /// Paths of the active list, in display order (empty on the category list).
+    fn cur_paths(&self) -> Vec<PathBuf> {
+        if self.on_categories() {
+            return vec![];
+        }
+        self.visible_items()
+    }
+
+    fn move_sel(&mut self, delta: isize) {
+        let len = self.cur_len();
         if len == 0 {
-            *sel = 0;
             return;
         }
-        let new = (*sel as isize + delta).clamp(0, len as isize - 1);
-        *sel = new as usize;
-        if self.tab == Tab::Junk && self.junk_focus == JunkFocus::Categories {
-            self.junk_sel = 0;
+        let new = (self.cur_sel() as isize + delta).clamp(0, len as isize - 1);
+        self.set_sel(new as usize);
+    }
+
+    /// Visual-mode range (inclusive) in the active list.
+    pub fn visual_range(&self) -> Option<(usize, usize)> {
+        match self.mode {
+            Mode::Visual { anchor } => {
+                let s = self.cur_sel();
+                Some((anchor.min(s), anchor.max(s)))
+            }
+            _ => None,
         }
+    }
+
+    /// Scroll the view by `delta` rows (Ctrl-e / Ctrl-y), keeping the cursor on screen.
+    fn scroll(&mut self, delta: isize) {
+        let id = self.list_id();
+        let len = self.cur_len();
+        let page = self.page.get().max(1);
+        let max_off = len.saturating_sub(page);
+        let off = (self.offsets[id].get() as isize + delta).clamp(0, max_off as isize) as usize;
+        self.offsets[id].set(off);
+        let sel = self
+            .cur_sel()
+            .clamp(off, (off + page - 1).min(len.saturating_sub(1)));
+        self.set_sel(sel);
+    }
+
+    /// Place the cursor line at the top / middle / bottom of the view (zt / zz / zb).
+    fn scroll_cursor(&mut self, where_: char) {
+        let page = self.page.get().max(1);
+        let sel = self.cur_sel();
+        let off = match where_ {
+            't' => sel,
+            'b' => sel.saturating_sub(page - 1),
+            _ => sel.saturating_sub(page / 2),
+        };
+        self.offsets[self.list_id()].set(off);
+    }
+
+    /// Jump to the top / middle / bottom row of the view (H / M / L).
+    fn jump_screen(&mut self, where_: char, count: usize) {
+        let page = self.page.get().max(1);
+        let off = self.offsets[self.list_id()].get();
+        let len = self.cur_len();
+        let last_visible = (off + page).min(len).saturating_sub(1);
+        let target = match where_ {
+            'H' => off + count.saturating_sub(1),
+            'L' => last_visible.saturating_sub(count.saturating_sub(1)),
+            _ => off + (last_visible - off.min(last_visible)) / 2,
+        };
+        self.set_sel(target.clamp(off.min(last_visible), last_visible));
+    }
+
+    fn switch_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        if matches!(self.mode, Mode::Visual { .. }) {
+            self.mode = Mode::Normal;
+        }
+    }
+
+    fn next_tab(&mut self, step: isize) {
+        let i = Tab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+        let n = Tab::ALL.len() as isize;
+        self.switch_tab(Tab::ALL[(i + step).rem_euclid(n) as usize]);
+    }
+
+    // ---------- Search ----------
+
+    fn search_next(&mut self, reverse: bool) {
+        let Some((pat, backward)) = self.search.clone() else {
+            self.status = "E35: No previous regular expression".into();
+            return;
+        };
+        self.search_hl = true;
+        let backward = backward ^ reverse;
+        let labels = self.cur_labels();
+        let n = labels.len();
+        if n == 0 {
+            return;
+        }
+        let sel = self.cur_sel();
+        for step in 1..=n {
+            let i = if backward {
+                (sel + n - step % n) % n
+            } else {
+                (sel + step) % n
+            };
+            if matches_pattern(&labels[i], &pat) {
+                let wrapped = if backward { i > sel } else { i < sel };
+                self.set_sel(i);
+                self.status = match (wrapped, backward) {
+                    (true, false) => "search hit BOTTOM, continuing at TOP".into(),
+                    (true, true) => "search hit TOP, continuing at BOTTOM".into(),
+                    _ => format!("{}{pat}", if backward { '?' } else { '/' }),
+                };
+                return;
+            }
+        }
+        self.status = format!("E486: Pattern not found: {pat}");
     }
 
     // ---------- Deletion ----------
 
-    fn ask_delete(&mut self) {
-        let paths: Vec<PathBuf> = if self.marked.is_empty() {
-            self.selected_item().map(|(p, _)| p).into_iter().collect()
-        } else {
-            self.marked.iter().cloned().collect()
-        };
+    /// What an operator (delete / yank / mark) acts on: the visual range, else the
+    /// marked items (only when `use_marks`), else `count` rows from the cursor.
+    fn targets(&self, count: usize, use_marks: bool) -> Vec<PathBuf> {
+        let paths = self.cur_paths();
+        if let Some((a, b)) = self.visual_range() {
+            return paths
+                .get(a..=b.min(paths.len().saturating_sub(1)))
+                .map_or(vec![], |s| s.to_vec());
+        }
+        if use_marks && !self.marked.is_empty() {
+            return self.marked.iter().cloned().collect();
+        }
+        let sel = self.cur_sel();
+        paths.into_iter().skip(sel).take(count.max(1)).collect()
+    }
+
+    fn ask_delete(&mut self, count: usize) {
+        let paths = self.targets(count, true);
+        self.mode = Mode::Normal;
         let Some(tree) = &self.tree else { return };
         let items: Vec<(PathBuf, u64)> = dedup_nested(paths)
             .into_iter()
@@ -482,6 +687,64 @@ impl App {
         }
         let total = items.iter().map(|(_, s)| s).sum();
         self.dialog = Some(Dialog::Confirm { items, total });
+    }
+
+    fn yank(&mut self, count: usize) {
+        let paths = self.targets(count, false);
+        self.mode = Mode::Normal;
+        if paths.is_empty() {
+            return;
+        }
+        let text = paths
+            .iter()
+            .map(|p| self.root_path.join(p).display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.status = if paths.len() == 1 {
+            format!("Yanked {text}")
+        } else {
+            format!("Yanked {} paths", paths.len())
+        };
+        self.clipboard = Some(text);
+    }
+
+    fn mark_range(&mut self, count: usize) {
+        let paths = self.targets(count, false);
+        let visual = self.visual_range().is_some();
+        self.mode = Mode::Normal;
+        if paths.is_empty() {
+            return;
+        }
+        if paths.iter().all(|p| self.marked.contains(p)) {
+            for p in &paths {
+                self.marked.remove(p);
+            }
+        } else {
+            self.marked.extend(paths.iter().cloned());
+        }
+        if !visual {
+            self.move_sel(paths.len() as isize);
+        }
+    }
+
+    /// `e`: open the selected file in the editor (or hand it to Neovim).
+    fn edit_selected(&mut self) {
+        let Some((rel, _)) = self.selected_item() else {
+            return;
+        };
+        let abs = self.root_path.join(&rel);
+        if abs.is_dir() {
+            self.status = "Not a file — use Enter/l to open folders".into();
+            return;
+        }
+        if let Some(out) = &self.choose_file {
+            match std::fs::write(out, abs.display().to_string()) {
+                Ok(()) => self.should_quit = true,
+                Err(e) => self.status = format!("Cannot write {}: {e}", out.display()),
+            }
+        } else {
+            self.pending_edit = Some(abs);
+        }
     }
 
     fn run_delete(&mut self, permanent: bool) {
@@ -589,7 +852,8 @@ impl App {
     // ---------- Input ----------
 
     pub fn on_key(&mut self, key: KeyEvent) {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
             self.should_quit = true;
             return;
         }
@@ -614,6 +878,11 @@ impl App {
             None => {}
         }
 
+        if matches!(self.mode, Mode::Search { .. } | Mode::Command(_)) {
+            self.on_key_prompt(key);
+            return;
+        }
+
         if self.scan.is_some() {
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => {
@@ -624,38 +893,127 @@ impl App {
                     }
                     self.status = "Cancelling scan…".into();
                 }
-                KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
+                KeyCode::F(1) => self.dialog = Some(Dialog::Help),
                 _ => {}
             }
             return;
         }
 
-        match key.code {
-            KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
-            KeyCode::Char('1') => self.tab = Tab::Browse,
-            KeyCode::Char('2') => self.tab = Tab::Junk,
-            KeyCode::Char('3') => self.tab = Tab::Large,
-            KeyCode::Tab => {
-                let i = Tab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0);
-                self.tab = Tab::ALL[(i + 1) % Tab::ALL.len()];
+        // Count prefix: 1-9 start a count, 0 continues one.
+        if let KeyCode::Char(c @ '0'..='9') = key.code
+            && !ctrl
+            && (c != '0' || self.count.is_some())
+        {
+            let d = c as usize - '0' as usize;
+            self.count = Some((self.count.unwrap_or(0) * 10 + d).min(99_999));
+            return;
+        }
+
+        let count_given = self.count.is_some();
+        let n = self.count.take().unwrap_or(1);
+
+        if let Some(p) = self.pending.take() {
+            self.on_key_pending(p, key, n, count_given);
+            return;
+        }
+
+        let visual = matches!(self.mode, Mode::Visual { .. });
+        let page = self.page.get().max(1) as isize;
+        let ni = n as isize;
+
+        match (key.code, ctrl) {
+            // ---- motions ----
+            (KeyCode::Char('j') | KeyCode::Down, false) | (KeyCode::Char('n'), true) => {
+                self.move_sel(ni)
             }
-            KeyCode::Up | KeyCode::Char('k') => self.move_sel(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_sel(1),
-            KeyCode::PageUp => self.move_sel(-15),
-            KeyCode::PageDown => self.move_sel(15),
-            KeyCode::Home | KeyCode::Char('g') => self.move_sel(-1_000_000),
-            KeyCode::End | KeyCode::Char('G') => self.move_sel(1_000_000),
-            KeyCode::Char(' ') => {
-                if !(self.tab == Tab::Junk && self.junk_focus == JunkFocus::Categories) {
-                    self.toggle_mark();
+            (KeyCode::Char('k') | KeyCode::Up, false) | (KeyCode::Char('p'), true) => {
+                self.move_sel(-ni)
+            }
+            (KeyCode::Char('d'), true) => self.move_sel(ni * (page / 2).max(1)),
+            (KeyCode::Char('u'), true) => self.move_sel(-ni * (page / 2).max(1)),
+            (KeyCode::Char('f'), true) | (KeyCode::PageDown, _) => self.move_sel(ni * page),
+            (KeyCode::Char('b'), true) | (KeyCode::PageUp, _) => self.move_sel(-ni * page),
+            (KeyCode::Char('e'), true) => self.scroll(ni),
+            (KeyCode::Char('y'), true) => self.scroll(-ni),
+            (KeyCode::Char('G'), false) | (KeyCode::End, _) => {
+                if count_given {
+                    self.set_sel(n - 1)
+                } else {
+                    self.set_sel(usize::MAX)
                 }
             }
-            KeyCode::Char('a') => self.toggle_mark_all(),
-            KeyCode::Char('u') => self.marked.clear(),
-            KeyCode::Char('d') | KeyCode::Delete => self.ask_delete(),
-            KeyCode::Char('r') => self.start_scan(),
-            KeyCode::Char('s') => {
+            (KeyCode::Home, _) => self.set_sel(0),
+            (KeyCode::Char(c @ ('H' | 'M' | 'L')), false) => self.jump_screen(c, n),
+            (KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter, false) => self.open(),
+            (
+                KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace | KeyCode::Char('-'),
+                false,
+            ) => {
+                self.mode = Mode::Normal;
+                match self.tab {
+                    Tab::Browse => self.go_up(),
+                    Tab::Junk => self.junk_focus = JunkFocus::Categories,
+                    Tab::Large => {}
+                }
+            }
+
+            // ---- two-key commands ----
+            (KeyCode::Char(c @ ('g' | 'z' | 'Z')), false) => {
+                self.pending = Some(c);
+                self.count = count_given.then_some(n);
+            }
+            (KeyCode::Char(c @ ('d' | 'y')), false) => {
+                if visual {
+                    if c == 'd' {
+                        self.ask_delete(1)
+                    } else {
+                        self.yank(1)
+                    }
+                } else {
+                    self.pending = Some(c);
+                    self.count = count_given.then_some(n);
+                }
+            }
+
+            // ---- operators ----
+            (KeyCode::Char('x' | 'D') | KeyCode::Delete, false) => self.ask_delete(n),
+            (KeyCode::Char('Y'), false) => self.yank(n),
+            (KeyCode::Char(' '), false) => self.mark_range(n),
+            (KeyCode::Char('a'), false) => self.toggle_mark_all(),
+            (KeyCode::Char('u'), false) => self.marked.clear(),
+            (KeyCode::Char('v' | 'V'), false) => {
+                self.mode = if visual || self.on_categories() {
+                    Mode::Normal
+                } else {
+                    Mode::Visual {
+                        anchor: self.cur_sel(),
+                    }
+                };
+            }
+
+            // ---- search & command line ----
+            (KeyCode::Char(c @ ('/' | '?')), false) => {
+                if self.on_categories() {
+                    self.junk_focus = JunkFocus::Items;
+                }
+                self.mode = Mode::Search {
+                    backward: c == '?',
+                    input: String::new(),
+                };
+            }
+            (KeyCode::Char('n'), false) => self.search_next(false),
+            (KeyCode::Char('N'), false) => self.search_next(true),
+            (KeyCode::Char(':'), false) => self.mode = Mode::Command(String::new()),
+
+            // ---- tabs ----
+            (KeyCode::Tab, _) => self.next_tab(1),
+            (KeyCode::BackTab, _) => self.next_tab(-1),
+
+            // ---- misc ----
+            (KeyCode::Char('q'), false) => self.should_quit = true,
+            (KeyCode::F(1), _) => self.dialog = Some(Dialog::Help),
+            (KeyCode::Char('r' | 'R'), false) | (KeyCode::Char('l'), true) => self.start_scan(),
+            (KeyCode::Char('s'), false) => {
                 self.sort = if self.sort == SortMode::Size {
                     SortMode::Name
                 } else {
@@ -663,42 +1021,185 @@ impl App {
                 };
                 self.selected = 0;
             }
-            KeyCode::Char('o') => self.open_in_file_manager(),
-            KeyCode::Char('f') if self.tab != Tab::Browse => {
+            (KeyCode::Char('o'), false) => self.open_in_file_manager(),
+            (KeyCode::Char('e'), false) => self.edit_selected(),
+            (KeyCode::Char('f'), false) if self.tab != Tab::Browse => {
                 if let Some((p, _)) = self.selected_item() {
                     self.reveal(&p);
                 }
             }
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => match self.tab {
-                Tab::Browse => self.enter(),
-                Tab::Junk => {
-                    if self.junk_focus == JunkFocus::Categories {
-                        self.junk_focus = JunkFocus::Items;
-                    } else if let Some((p, _)) = self.selected_item() {
-                        self.reveal(&p);
-                    }
-                }
-                Tab::Large => {
-                    if let Some((p, _)) = self.selected_item() {
-                        self.reveal(&p);
-                    }
-                }
-            },
-            KeyCode::Left | KeyCode::Backspace | KeyCode::Char('h') => match self.tab {
-                Tab::Browse => self.go_up(),
-                Tab::Junk => self.junk_focus = JunkFocus::Categories,
-                Tab::Large => {}
-            },
-            KeyCode::Esc => {
-                if !self.marked.is_empty() {
+            (KeyCode::Esc, _) => {
+                if visual {
+                    self.mode = Mode::Normal;
+                } else if self.search_hl {
+                    self.search_hl = false;
+                } else {
                     self.marked.clear();
-                } else if self.tab == Tab::Browse {
-                    self.go_up();
                 }
             }
             _ => {}
         }
     }
+
+    /// Second key of `g…`, `d…`, `y…`, `z…`, `Z…`.
+    fn on_key_pending(&mut self, p: char, key: KeyEvent, n: usize, count_given: bool) {
+        let KeyCode::Char(c) = key.code else {
+            return; // Esc or anything else cancels
+        };
+        match (p, c) {
+            ('g', 'g') => self.set_sel(if count_given { n - 1 } else { 0 }),
+            ('g', 't') => {
+                if count_given {
+                    if let Some(t) = Tab::ALL.get(n - 1) {
+                        self.switch_tab(*t);
+                    }
+                } else {
+                    self.next_tab(1)
+                }
+            }
+            ('g', 'T') => self.next_tab(-(n as isize)),
+            ('g', 'x') => self.open_in_file_manager(),
+            ('g', '?') => self.dialog = Some(Dialog::Help),
+            ('d', 'd') => self.ask_delete(n),
+            ('y', 'y') => self.yank(n),
+            ('z', 'z' | '.') => self.scroll_cursor('z'),
+            ('z', 't' | '\r') => self.scroll_cursor('t'),
+            ('z', 'b' | '-') => self.scroll_cursor('b'),
+            ('Z', 'Z' | 'Q') => self.should_quit = true,
+            _ => {}
+        }
+    }
+
+    /// Typing in the `/`, `?` or `:` prompt.
+    fn on_key_prompt(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let input = match &mut self.mode {
+            Mode::Search { input, .. } | Mode::Command(input) => input,
+            _ => return,
+        };
+        match key.code {
+            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Char('u') if ctrl => input.clear(),
+            KeyCode::Char('w') if ctrl => {
+                let trimmed = input.trim_end().len();
+                let cut = input[..trimmed].rfind(' ').map_or(0, |i| i + 1);
+                input.truncate(cut);
+            }
+            KeyCode::Backspace => {
+                if input.pop().is_none() {
+                    self.mode = Mode::Normal;
+                }
+            }
+            KeyCode::Char(c) => input.push(c),
+            KeyCode::Enter => match std::mem::replace(&mut self.mode, Mode::Normal) {
+                Mode::Search { backward, input } => {
+                    if !input.is_empty() {
+                        self.search = Some((input, backward));
+                    }
+                    self.search_next(false);
+                }
+                Mode::Command(cmd) => self.run_command(cmd.trim()),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Ex commands typed after `:`.
+    fn run_command(&mut self, cmd: &str) {
+        let (name, arg) = cmd
+            .split_once(' ')
+            .map_or((cmd, ""), |(a, b)| (a, b.trim()));
+        match name {
+            "" => {}
+            "q" | "q!" | "qa" | "qa!" | "quit" | "wq" | "wqa" | "x" | "xa" | "exit" => {
+                self.should_quit = true
+            }
+            "h" | "help" => self.dialog = Some(Dialog::Help),
+            "noh" | "nohlsearch" => self.search_hl = false,
+            "e" | "e!" | "edit" | "rescan" => self.start_scan(),
+            "sort" => {
+                self.sort = match arg {
+                    "name" => SortMode::Name,
+                    "size" | "" => SortMode::Size,
+                    _ => {
+                        self.status = format!("E474: Invalid argument: {arg} (use size|name)");
+                        return;
+                    }
+                };
+                self.selected = 0;
+            }
+            "tabn" | "tabnext" => match arg.parse::<usize>() {
+                Ok(i) if (1..=Tab::ALL.len()).contains(&i) => self.switch_tab(Tab::ALL[i - 1]),
+                _ => self.next_tab(1),
+            },
+            "tabp" | "tabprevious" | "tabN" | "tabNext" => self.next_tab(-1),
+            "tabfirst" | "tabr" | "tabrewind" => self.switch_tab(Tab::Browse),
+            "tablast" => self.switch_tab(Tab::Large),
+            "d" | "delete" => self.ask_delete(1),
+            "marks" => {
+                self.status = format!(
+                    "{} marked, {}",
+                    self.marked.len(),
+                    scanner::human(self.marked_total())
+                )
+            }
+            _ => {
+                if let Ok(line) = name.parse::<usize>() {
+                    self.set_sel(line.saturating_sub(1));
+                } else {
+                    self.status = format!("E492: Not an editor command: {cmd}");
+                }
+            }
+        }
+    }
+
+    /// Enter / l / →
+    fn open(&mut self) {
+        self.mode = Mode::Normal;
+        match self.tab {
+            Tab::Browse => {
+                let is_file = self
+                    .current_children()
+                    .get(self.selected)
+                    .is_some_and(|n| !n.is_dir);
+                if is_file {
+                    if self.choose_file.is_some() {
+                        self.edit_selected();
+                    }
+                } else {
+                    self.enter();
+                }
+            }
+            Tab::Junk => {
+                if self.junk_focus == JunkFocus::Categories {
+                    self.junk_focus = JunkFocus::Items;
+                } else if let Some((p, _)) = self.selected_item() {
+                    self.reveal(&p);
+                }
+            }
+            Tab::Large => {
+                if let Some((p, _)) = self.selected_item() {
+                    self.reveal(&p);
+                }
+            }
+        }
+    }
+}
+
+/// Vim-like "smartcase" substring match: case-insensitive unless the
+/// pattern contains an uppercase letter.
+fn matches_pattern(text: &str, pat: &str) -> bool {
+    if pat.chars().any(|c| c.is_uppercase()) {
+        text.contains(pat)
+    } else {
+        text.to_lowercase().contains(&pat.to_lowercase())
+    }
+}
+
+/// Used by the UI to highlight search matches.
+pub fn is_match(text: &str, pat: &str) -> bool {
+    !pat.is_empty() && matches_pattern(text, pat)
 }
 
 /// Drop paths that are inside another path in the list.
@@ -754,10 +1255,36 @@ mod tests {
         k
     }
 
-    fn press(app: &mut App, keys: &[KeyCode]) {
-        for k in keys {
-            app.on_key(key(*k));
+    /// Type a Vim-style key sequence, e.g. `"3j<CR>dd<C-d><Esc>"`.
+    fn keys(app: &mut App, seq: &str) {
+        let mut rest = seq;
+        while !rest.is_empty() {
+            let (ev, len) = if rest.starts_with('<') && rest.contains('>') {
+                let end = rest.find('>').unwrap();
+                let name = &rest[1..end];
+                let ev = match name {
+                    "CR" => key(KeyCode::Enter),
+                    "Esc" => key(KeyCode::Esc),
+                    "BS" => key(KeyCode::Backspace),
+                    "Space" => key(KeyCode::Char(' ')),
+                    "Tab" => key(KeyCode::Tab),
+                    "S-Tab" => key(KeyCode::BackTab),
+                    "Del" => key(KeyCode::Delete),
+                    "F1" => key(KeyCode::F(1)),
+                    n if n.starts_with("C-") => {
+                        let c = n.chars().nth(2).unwrap();
+                        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+                    }
+                    other => panic!("unknown key <{other}>"),
+                };
+                (ev, end + 1)
+            } else {
+                let c = rest.chars().next().unwrap();
+                (key(KeyCode::Char(c)), c.len_utf8())
+            };
+            app.on_key(ev);
             app.tick();
+            rest = &rest[len..];
         }
     }
 
@@ -809,17 +1336,17 @@ mod tests {
         assert_eq!(names, ["videos", "proj", "web"]);
 
         // Down -> proj, Enter -> inside proj, target is the biggest child.
-        press(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+        keys(&mut app, "j<CR>");
         assert_eq!(app.cwd, PathBuf::from("proj"));
         assert_eq!(app.current_children()[0].name_str(), "target");
 
         // Back up: selection returns to "proj".
-        press(&mut app, &[KeyCode::Left]);
+        keys(&mut app, "h");
         assert_eq!(app.cwd, PathBuf::new());
         assert_eq!(app.selected, 1);
 
         // Sort by name.
-        press(&mut app, &[KeyCode::Char('s')]);
+        keys(&mut app, "s");
         let names: Vec<String> = app
             .current_children()
             .iter()
@@ -855,14 +1382,11 @@ mod tests {
         let before = app.tree.as_ref().unwrap().size;
 
         // Junk tab -> items -> mark all -> delete -> D (permanent)
-        press(
-            &mut app,
-            &[KeyCode::Char('2'), KeyCode::Enter, KeyCode::Char('a')],
-        );
+        keys(&mut app, "2gt<CR>a");
         assert_eq!(app.marked.len(), 2);
-        press(&mut app, &[KeyCode::Char('d')]);
+        keys(&mut app, "dd");
         assert!(matches!(app.dialog, Some(Dialog::Confirm { .. })));
-        press(&mut app, &[KeyCode::Char('D')]);
+        keys(&mut app, "D");
         settle(&mut app);
 
         let r = tmp.path();
@@ -888,7 +1412,7 @@ mod tests {
     fn cancel_keeps_files() {
         let tmp = fixture();
         let mut app = new_app(tmp.path(), false);
-        press(&mut app, &[KeyCode::Char('d'), KeyCode::Char('n')]);
+        keys(&mut app, "ddn");
         settle(&mut app);
         assert!(app.dialog.is_none());
         assert!(tmp.path().join("videos/movie.mp4").exists());
@@ -900,7 +1424,7 @@ mod tests {
         let tmp = fixture();
         let mut app = new_app(tmp.path(), true);
         // Delete the selected item (videos/) permanently — in dry-run mode.
-        press(&mut app, &[KeyCode::Char('d'), KeyCode::Char('D')]);
+        keys(&mut app, "ddD");
         settle(&mut app);
         assert!(tmp.path().join("videos/movie.mp4").exists());
         assert!(app.status.contains("dry-run"), "{}", app.status);
@@ -911,10 +1435,7 @@ mod tests {
     fn delete_single_file_from_large_tab() {
         let tmp = fixture();
         let mut app = new_app(tmp.path(), false);
-        press(
-            &mut app,
-            &[KeyCode::Char('3'), KeyCode::Char('d'), KeyCode::Char('D')],
-        );
+        keys(&mut app, "3gtxD");
         settle(&mut app);
         assert!(!tmp.path().join("videos/movie.mp4").exists());
         assert!(
@@ -929,15 +1450,15 @@ mod tests {
         let tmp = fixture();
         let mut app = new_app(tmp.path(), false);
         // Mark "proj" (2nd row), then go inside and mark "target" too.
-        press(&mut app, &[KeyCode::Down, KeyCode::Char(' ')]);
-        press(&mut app, &[KeyCode::Up, KeyCode::Enter, KeyCode::Char(' ')]);
+        keys(&mut app, "j<Space>");
+        keys(&mut app, "k<CR><Space>");
         assert_eq!(app.marked.len(), 2);
-        press(&mut app, &[KeyCode::Char('d')]);
+        keys(&mut app, "dd");
         let Some(Dialog::Confirm { items, .. }) = &app.dialog else {
             panic!("no dialog")
         };
         assert_eq!(items.len(), 1, "child is covered by parent");
-        press(&mut app, &[KeyCode::Char('D')]);
+        keys(&mut app, "D");
         settle(&mut app);
         assert!(!tmp.path().join("proj").exists());
         assert_eq!(app.cwd, PathBuf::new(), "browser leaves the deleted folder");
@@ -947,10 +1468,7 @@ mod tests {
     fn find_in_tree_from_junk() {
         let tmp = fixture();
         let mut app = new_app(tmp.path(), true);
-        press(
-            &mut app,
-            &[KeyCode::Char('2'), KeyCode::Enter, KeyCode::Char('f')],
-        );
+        keys(&mut app, "2gt<CR>f");
         assert!(app.tab == Tab::Browse);
         assert_eq!(app.cwd, PathBuf::from("proj"));
         assert_eq!(app.current_children()[app.selected].name_str(), "target");
@@ -961,7 +1479,7 @@ mod tests {
         let tmp = fixture();
         let mut app = new_app(tmp.path(), true);
         write(&tmp.path().join("new/huge.bin"), 2_000_000);
-        press(&mut app, &[KeyCode::Char('r')]);
+        keys(&mut app, "r");
         settle(&mut app);
         assert_eq!(app.current_children()[0].name_str(), "new");
     }
@@ -970,7 +1488,250 @@ mod tests {
     fn quit_key() {
         let tmp = fixture();
         let mut app = new_app(tmp.path(), true);
-        press(&mut app, &[KeyCode::Char('q')]);
+        keys(&mut app, "q");
         assert!(app.should_quit);
+    }
+
+    // ---------- Vim motions ----------
+
+    /// 30 files f00..f29 with decreasing sizes, so size order == name order.
+    fn many_files() -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..30 {
+            write(&tmp.path().join(format!("f{i:02}.bin")), (40 - i) * 8192);
+        }
+        let app = new_app(tmp.path(), true);
+        (tmp, app)
+    }
+
+    fn sel_name(app: &App) -> String {
+        app.current_children()[app.selected].name_str()
+    }
+
+    #[test]
+    fn vim_counts_and_jumps() {
+        let (_t, mut app) = many_files();
+        keys(&mut app, "j");
+        assert_eq!(app.selected, 1);
+        keys(&mut app, "5j");
+        assert_eq!(app.selected, 6);
+        keys(&mut app, "2k");
+        assert_eq!(app.selected, 4);
+        keys(&mut app, "G");
+        assert_eq!(app.selected, 29);
+        keys(&mut app, "gg");
+        assert_eq!(app.selected, 0);
+        keys(&mut app, "12G");
+        assert_eq!(app.selected, 11);
+        keys(&mut app, "3gg");
+        assert_eq!(app.selected, 2);
+        keys(&mut app, ":20<CR>");
+        assert_eq!(app.selected, 19);
+        keys(&mut app, "100j");
+        assert_eq!(app.selected, 29, "counts clamp at the end");
+        assert_eq!(app.count, None);
+    }
+
+    #[test]
+    fn vim_paging_and_screen_jumps() {
+        let (_t, mut app) = many_files();
+        app.page.set(10);
+        keys(&mut app, "<C-d>");
+        assert_eq!(app.selected, 5);
+        keys(&mut app, "<C-f>");
+        assert_eq!(app.selected, 15);
+        keys(&mut app, "<C-u>");
+        assert_eq!(app.selected, 10);
+        keys(&mut app, "<C-b>");
+        assert_eq!(app.selected, 0);
+
+        app.offsets[0].set(10); // pretend rows 10..19 are on screen
+        keys(&mut app, "H");
+        assert_eq!(app.selected, 10);
+        keys(&mut app, "L");
+        assert_eq!(app.selected, 19);
+        keys(&mut app, "M");
+        assert_eq!(app.selected, 14);
+        keys(&mut app, "zt");
+        assert_eq!(app.offsets[0].get(), 14);
+        keys(&mut app, "zb");
+        assert_eq!(app.offsets[0].get(), 5);
+        keys(&mut app, "zz");
+        assert_eq!(app.offsets[0].get(), 9);
+        keys(&mut app, "<C-e>");
+        assert_eq!(app.offsets[0].get(), 10);
+    }
+
+    #[test]
+    fn vim_search_with_n_and_wrap() {
+        let (_t, mut app) = many_files();
+        keys(&mut app, "/f1<CR>");
+        assert_eq!(sel_name(&app), "f10.bin");
+        keys(&mut app, "n");
+        assert_eq!(sel_name(&app), "f11.bin");
+        keys(&mut app, "N");
+        assert_eq!(sel_name(&app), "f10.bin");
+        keys(&mut app, "?f2<CR>");
+        assert_eq!(
+            sel_name(&app),
+            "f29.bin",
+            "backward search wraps to the bottom"
+        );
+        assert!(app.status.contains("TOP"), "{}", app.status);
+        keys(&mut app, "/nothing<CR>");
+        assert!(app.status.starts_with("E486"), "{}", app.status);
+        assert!(app.search_hl);
+        keys(&mut app, ":noh<CR>");
+        assert!(!app.search_hl);
+        // Smartcase: uppercase pattern is case-sensitive.
+        keys(&mut app, "/F1<CR>");
+        assert!(app.status.starts_with("E486"));
+        // Backspace on an empty prompt cancels it.
+        keys(&mut app, "/<BS>");
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn vim_visual_mark_and_delete() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), false);
+        // Root: videos, proj, web. Visual-select the first two and mark them.
+        keys(&mut app, "Vj");
+        assert_eq!(app.visual_range(), Some((0, 1)));
+        keys(&mut app, "<Space>");
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.marked.len(), 2);
+        keys(&mut app, "u");
+        assert!(app.marked.is_empty());
+
+        // Visual select web + proj from the bottom and delete them.
+        keys(&mut app, "GVkd");
+        let Some(Dialog::Confirm { items, .. }) = &app.dialog else {
+            panic!("no dialog")
+        };
+        assert_eq!(items.len(), 2);
+        keys(&mut app, "D");
+        settle(&mut app);
+        assert!(!tmp.path().join("proj").exists());
+        assert!(!tmp.path().join("web").exists());
+        assert!(tmp.path().join("videos").exists());
+    }
+
+    #[test]
+    fn vim_count_operators() {
+        let (_t, mut app) = many_files();
+        keys(&mut app, "3dd");
+        let Some(Dialog::Confirm { items, .. }) = &app.dialog else {
+            panic!("no dialog")
+        };
+        let names: Vec<_> = items.iter().map(|(p, _)| p.display().to_string()).collect();
+        assert_eq!(names, ["f00.bin", "f01.bin", "f02.bin"]);
+        keys(&mut app, "<Esc>");
+        assert!(app.dialog.is_none());
+
+        keys(&mut app, "4<Space>");
+        assert_eq!(app.marked.len(), 4);
+        assert_eq!(app.selected, 4, "cursor moves past the marked rows");
+
+        // An operator with an unknown motion is cancelled.
+        keys(&mut app, "dj");
+        assert!(app.dialog.is_none());
+        assert_eq!(app.pending, None);
+    }
+
+    #[test]
+    fn vim_yank_paths() {
+        let (t, mut app) = many_files();
+        keys(&mut app, "yy");
+        let root = fs::canonicalize(t.path()).unwrap();
+        assert_eq!(
+            app.clipboard.take().unwrap(),
+            root.join("f00.bin").display().to_string()
+        );
+        keys(&mut app, "2Y");
+        assert_eq!(app.clipboard.take().unwrap().lines().count(), 2);
+        keys(&mut app, "Vjjy");
+        assert_eq!(app.clipboard.take().unwrap().lines().count(), 3);
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn vim_tabs_and_ex_commands() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), true);
+        keys(&mut app, "gt");
+        assert!(app.tab == Tab::Junk);
+        keys(&mut app, "gt");
+        assert!(app.tab == Tab::Large);
+        keys(&mut app, "gt");
+        assert!(app.tab == Tab::Browse, "gt wraps");
+        keys(&mut app, "gT");
+        assert!(app.tab == Tab::Large);
+        keys(&mut app, "1gt");
+        assert!(app.tab == Tab::Browse);
+        keys(&mut app, ":tabn 2<CR>");
+        assert!(app.tab == Tab::Junk);
+        keys(&mut app, "<S-Tab>");
+        assert!(app.tab == Tab::Browse);
+
+        keys(&mut app, ":sort name<CR>");
+        assert!(app.sort == SortMode::Name);
+        keys(&mut app, ":sort bogus<CR>");
+        assert!(app.status.starts_with("E474"));
+        keys(&mut app, ":frobnicate<CR>");
+        assert!(app.status.starts_with("E492"), "{}", app.status);
+        keys(&mut app, "g?");
+        assert!(matches!(app.dialog, Some(Dialog::Help)));
+        keys(&mut app, "x"); // any key closes help
+        assert!(app.dialog.is_none());
+        keys(&mut app, ":wq<CR>");
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn vim_quit_variants() {
+        for seq in ["ZZ", "ZQ", ":q<CR>", ":qa!<CR>", "q", "<C-c>"] {
+            let tmp = fixture();
+            let mut app = new_app(tmp.path(), true);
+            keys(&mut app, seq);
+            assert!(app.should_quit, "{seq}");
+        }
+    }
+
+    #[test]
+    fn vim_minus_goes_to_parent_and_l_opens() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), true);
+        keys(&mut app, "jl");
+        assert_eq!(app.cwd, PathBuf::from("proj"));
+        keys(&mut app, "-");
+        assert_eq!(app.cwd, PathBuf::new());
+    }
+
+    #[test]
+    fn edit_file_and_choose_file_for_neovim() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), true);
+        // e on a folder does nothing
+        keys(&mut app, "e");
+        assert!(app.pending_edit.is_none());
+        // Large tab: e on a file asks the main loop to launch $EDITOR.
+        keys(&mut app, "3gte");
+        assert!(
+            app.pending_edit
+                .as_ref()
+                .unwrap()
+                .ends_with("videos/movie.mp4")
+        );
+
+        // With --choose-file the path is written and the app quits.
+        let out = tmp.path().join("chosen.txt");
+        let mut app = new_app(tmp.path(), true);
+        app.choose_file = Some(out.clone());
+        // Open proj/, search for src/ and open it, then Enter on main.rs chooses it.
+        keys(&mut app, "j<CR>/src<CR><CR><CR>");
+        assert!(app.should_quit);
+        let chosen = fs::read_to_string(&out).unwrap();
+        assert!(chosen.ends_with("proj/src/main.rs"), "{chosen}");
     }
 }

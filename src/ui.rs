@@ -1,6 +1,6 @@
 //! Rendering with ratatui.
 
-use crate::app::{App, Dialog, JunkFocus, SortMode, Tab};
+use crate::app::{self, App, Dialog, JunkFocus, Mode, SortMode, Tab};
 use crate::junk::Category;
 use crate::scanner::human;
 use ratatui::{
@@ -220,6 +220,47 @@ fn mark_span(marked: bool) -> Span<'static> {
     }
 }
 
+const SEL_BG: Color = Color::Rgb(40, 50, 70);
+const VISUAL_BG: Color = Color::Rgb(70, 55, 95);
+
+/// Extra style for row `i` of the active list: visual selection and search matches.
+fn row_style(app: &App, active: bool, i: usize, label: &str) -> Style {
+    let mut st = Style::default();
+    if active
+        && let Some((a, b)) = app.visual_range()
+        && (a..=b).contains(&i)
+    {
+        st = st.bg(VISUAL_BG);
+    }
+    if app.search_hl
+        && let Some((pat, _)) = &app.search
+        && app::is_match(label, pat)
+    {
+        st = st.add_modifier(Modifier::UNDERLINED);
+    }
+    st
+}
+
+/// Render a stateful list/table, keeping the scroll offset between frames and
+/// telling the app how many rows are visible (for Ctrl-d, H/M/L, zz…).
+fn list_state(app: &App, id: usize, area: Rect, selected: Option<usize>) -> ListState {
+    if app.list_id() == id {
+        app.page.set(area.height.saturating_sub(2).max(1) as usize);
+    }
+    ListState::default()
+        .with_offset(app.offsets[id].get())
+        .with_selected(selected)
+}
+
+fn table_state(app: &App, id: usize, area: Rect, selected: Option<usize>) -> TableState {
+    if app.list_id() == id {
+        app.page.set(area.height.saturating_sub(2).max(1) as usize);
+    }
+    TableState::default()
+        .with_offset(app.offsets[id].get())
+        .with_selected(selected)
+}
+
 fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
     let Some(node) = app.current_node() else {
         f.render_widget(
@@ -235,7 +276,8 @@ fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
 
     let items: Vec<ListItem> = children
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
             let path = app.cwd.join(&c.name);
             let marked = app.marked.iter().any(|m| path.starts_with(m));
             let frac_parent = c.size as f64 / parent_size as f64;
@@ -275,7 +317,7 @@ fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
                     Style::default().fg(Color::Red),
                 ));
             }
-            ListItem::new(Line::from(spans))
+            ListItem::new(Line::from(spans)).style(row_style(app, true, i, &c.name_str()))
         })
         .collect();
 
@@ -307,14 +349,11 @@ fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
 
     let list = List::new(items)
         .block(block(title))
-        .highlight_style(
-            Style::default()
-                .bg(Color::Rgb(40, 50, 70))
-                .add_modifier(Modifier::BOLD),
-        )
+        .highlight_style(Style::default().bg(SEL_BG).add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
-    let mut state = ListState::default().with_selected(Some(app.selected));
+    let mut state = list_state(app, 0, area, Some(app.selected));
     f.render_stateful_widget(list, area, &mut state);
+    app.offsets[0].set(state.offset());
 }
 
 fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
@@ -330,9 +369,11 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
             .iter()
             .map(|c| (Some(*c), c.label().to_string())),
     );
+    let focused = app.junk_focus == JunkFocus::Categories;
     let rows: Vec<ListItem> = cats
         .iter()
-        .map(|(cat, label)| {
+        .enumerate()
+        .map(|(i, (cat, label))| {
             let (size, n) = app.junk_total(*cat);
             let style = if n == 0 {
                 Style::default().fg(Color::DarkGray)
@@ -351,18 +392,17 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
                 ),
                 Span::styled(format!(" {n:>4}"), Style::default().fg(Color::DarkGray)),
             ]))
+            .style(row_style(app, focused, i, label))
         })
         .collect();
-    let focused = app.junk_focus == JunkFocus::Categories;
     let mut cat_block = block(" Categories ");
     if focused {
         cat_block = cat_block.border_style(Style::default().fg(ACCENT));
     }
     let list = List::new(rows)
         .block(cat_block)
-        .highlight_style(Style::default().bg(Color::Rgb(40, 50, 70)).bold())
+        .highlight_style(Style::default().bg(SEL_BG).bold())
         .highlight_symbol("▶ ");
-    let mut state = ListState::default().with_selected(Some(app.junk_cat));
 
     let left = Layout::default()
         .direction(Direction::Vertical)
@@ -371,12 +411,14 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
             Constraint::Min(3),
         ])
         .split(cols[0]);
+    let mut state = list_state(app, 3, left[0], Some(app.junk_cat));
     f.render_stateful_widget(list, left[0], &mut state);
+    app.offsets[3].set(state.offset());
 
     let hint = match app.junk_category() {
         Some(c) => c.hint(),
         None => {
-            "Regenerable data found under the scanned folder. Mark with Space (or `a` for all), then `d` to clean."
+            "Regenerable data found under the scanned folder. Mark with Space (or `a` for all, `V` for a range), then `dd` to clean."
         }
     };
     f.render_widget(
@@ -391,8 +433,10 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
     let items = app.junk_items();
     let rows: Vec<Row> = items
         .iter()
-        .map(|j| {
+        .enumerate()
+        .map(|(i, j)| {
             let marked = app.marked.contains(&j.path);
+            let label = j.path.display().to_string();
             Row::new(vec![
                 Cell::from(mark_span(marked)),
                 Cell::from(Span::styled(
@@ -403,8 +447,9 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
                     j.category.label(),
                     Style::default().fg(Color::DarkGray),
                 )),
-                Cell::from(j.path.display().to_string()),
+                Cell::from(label.clone()),
             ])
+            .style(row_style(app, !focused, i, &label))
         })
         .collect();
     let mut item_block = block(format!(" {} items ", items.len()));
@@ -421,11 +466,16 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
         ],
     )
     .block(item_block)
-    .row_highlight_style(Style::default().bg(Color::Rgb(40, 50, 70)).bold())
+    .row_highlight_style(Style::default().bg(SEL_BG).bold())
     .highlight_symbol("▶ ");
-    let mut tstate =
-        TableState::default().with_selected(if focused { None } else { Some(app.junk_sel) });
+    let mut tstate = table_state(
+        app,
+        1,
+        cols[1],
+        if focused { None } else { Some(app.junk_sel) },
+    );
     f.render_stateful_widget(table, cols[1], &mut tstate);
+    app.offsets[1].set(tstate.offset());
 }
 
 fn draw_large(f: &mut Frame, app: &App, area: Rect) {
@@ -433,8 +483,10 @@ fn draw_large(f: &mut Frame, app: &App, area: Rect) {
     let rows: Vec<Row> = app
         .large
         .iter()
-        .map(|(p, s)| {
+        .enumerate()
+        .map(|(i, (p, s))| {
             let frac = *s as f64 / max as f64;
+            let label = p.display().to_string();
             Row::new(vec![
                 Cell::from(mark_span(app.marked.iter().any(|m| p.starts_with(m)))),
                 Cell::from(Span::styled(
@@ -445,8 +497,9 @@ fn draw_large(f: &mut Frame, app: &App, area: Rect) {
                     bar(frac, 12),
                     Style::default().fg(size_color(frac * 0.6)),
                 )),
-                Cell::from(p.display().to_string()),
+                Cell::from(label.clone()),
             ])
+            .style(row_style(app, true, i, &label))
         })
         .collect();
     let total: u64 = app.large.iter().map(|l| l.1).sum();
@@ -464,10 +517,11 @@ fn draw_large(f: &mut Frame, app: &App, area: Rect) {
         app.large.len(),
         human(total)
     )))
-    .row_highlight_style(Style::default().bg(Color::Rgb(40, 50, 70)).bold())
+    .row_highlight_style(Style::default().bg(SEL_BG).bold())
     .highlight_symbol("▶ ");
-    let mut state = TableState::default().with_selected(Some(app.large_sel));
+    let mut state = table_state(app, 2, area, Some(app.large_sel));
     f.render_stateful_widget(table, area, &mut state);
+    app.offsets[2].set(state.offset());
 }
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
@@ -479,33 +533,48 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let key = |k: &'static str| Span::styled(k, Style::default().fg(Color::Black).bg(Color::Gray));
     let desc = |d: &'static str| Span::styled(d, Style::default().fg(Color::Gray));
     let mut keys = vec![
-        key(" ↑↓ "),
+        key(" j/k "),
         desc(" move  "),
-        key(" ⏎/→ "),
-        desc(" open  "),
-        key(" ← "),
-        desc(" back  "),
+        key(" l/h "),
+        desc(" open/back  "),
         key(" Space "),
         desc(" mark  "),
-        key(" a "),
-        desc(" mark all  "),
-        key(" d "),
+        key(" V "),
+        desc(" visual  "),
+        key(" dd "),
         desc(" delete  "),
+        key(" / "),
+        desc(" search  "),
+        key(" gt "),
+        desc(" tab  "),
     ];
     if app.tab != Tab::Browse {
-        keys.extend([key(" f "), desc(" find in tree  ")]);
+        keys.extend([key(" f "), desc(" find  ")]);
     }
-    keys.extend([
-        key(" r "),
-        desc(" rescan  "),
-        key(" ? "),
-        desc(" help  "),
-        key(" q "),
-        desc(" quit"),
-    ]);
+    keys.extend([key(" g? "), desc(" help  "), key(" q "), desc(" quit")]);
     f.render_widget(Paragraph::new(Line::from(keys)), rows[0]);
 
+    // Command / search prompt replaces the status line, like Vim's cmdline.
+    match &app.mode {
+        Mode::Search { backward, input } => {
+            let p = if *backward { "?" } else { "/" };
+            f.render_widget(Paragraph::new(format!("{p}{input}█")), rows[1]);
+            return;
+        }
+        Mode::Command(input) => {
+            f.render_widget(Paragraph::new(format!(":{input}█")), rows[1]);
+            return;
+        }
+        _ => {}
+    }
+
     let mut status = vec![];
+    if matches!(app.mode, Mode::Visual { .. }) {
+        status.push(Span::styled(
+            "-- VISUAL LINE -- ",
+            Style::default().fg(Color::Magenta).bold(),
+        ));
+    }
     if !app.marked.is_empty() {
         status.push(Span::styled(
             format!(
@@ -538,7 +607,31 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         app.status.clone(),
         Style::default().fg(Color::Gray),
     ));
-    f.render_widget(Paragraph::new(Line::from(status)), rows[1]);
+
+    // "showcmd": pending count / operator, plus position in the list.
+    let mut showcmd = String::new();
+    if let Some(c) = app.count {
+        showcmd.push_str(&c.to_string());
+    }
+    if let Some(p) = app.pending {
+        showcmd.push(p);
+    }
+    let len = app.cur_len();
+    let pos = if len == 0 {
+        "0/0".to_string()
+    } else {
+        format!("{}/{}", app.cur_sel() + 1, len)
+    };
+    let right = format!("{showcmd:>6}  {pos:>9} ");
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(10), Constraint::Length(right.len() as u16)])
+        .split(rows[1]);
+    f.render_widget(Paragraph::new(Line::from(status)), cols[0]);
+    f.render_widget(
+        Paragraph::new(right).style(Style::default().fg(Color::DarkGray)),
+        cols[1],
+    );
 }
 
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
@@ -552,49 +645,77 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     )
 }
 
-fn draw_help(f: &mut Frame) {
-    let lines = [
-        ("Navigation", ""),
-        ("↑ ↓ / j k", "Move selection"),
-        ("PgUp PgDn / g G", "Page / jump to top, bottom"),
-        ("Enter → l", "Open folder (Junk/Large: reveal in tree)"),
-        ("← h Backspace", "Go to parent folder"),
-        ("1 2 3 / Tab", "Switch tab: Browse, Junk, Large files"),
-        ("", ""),
-        ("Cleaning", ""),
-        ("Space", "Mark / unmark item"),
-        ("a", "Mark / unmark all visible items"),
-        ("u / Esc", "Clear all marks"),
-        ("d / Del", "Delete marked items (or the selected one)"),
-        ("  y / Enter", "  …move to Trash (recoverable)"),
-        ("  D (shift)", "  …delete permanently (frees space now)"),
-        ("", ""),
-        ("Other", ""),
-        ("s", "Sort by size / name"),
-        ("o", "Reveal in Finder / file manager"),
-        ("f", "Find the selected junk/large item in the tree"),
-        ("r", "Rescan"),
-        ("q / Ctrl-C", "Quit"),
-    ];
-    let text: Vec<Line> = lines
-        .iter()
+const HELP_LEFT: &[(&str, &str)] = &[
+    ("Motions", ""),
+    ("j k  ↓ ↑", "down / up  (count: 5j)"),
+    ("gg  G", "first / last  (5G, 5gg: row 5)"),
+    ("Ctrl-d Ctrl-u", "half page down / up"),
+    ("Ctrl-f Ctrl-b", "page down / up"),
+    ("Ctrl-e Ctrl-y", "scroll view"),
+    ("H  M  L", "top / middle / bottom of view"),
+    ("zz zt zb", "center / top / bottom cursor"),
+    ("l  Enter  →", "open folder · reveal in tree"),
+    ("h  -  Backspace", "parent folder"),
+    ("gt gT  {n}gt", "next / prev / n-th tab"),
+    ("Tab S-Tab", "next / prev tab"),
+    ("", ""),
+    ("Search", ""),
+    ("/pat  ?pat", "search forward / backward"),
+    ("n  N", "next / previous match"),
+    ("Esc  :noh", "clear highlight"),
+];
+
+const HELP_RIGHT: &[(&str, &str)] = &[
+    ("Cleaning", ""),
+    ("Space", "mark / unmark (count ok)"),
+    ("V  v", "visual line selection"),
+    ("a  u", "mark all visible / clear marks"),
+    ("dd  x  Del", "delete marks, or row(s): 3dd"),
+    ("  y / Enter", "  → move to Trash"),
+    ("  D", "  → delete permanently"),
+    ("yy  Y", "yank path(s) to clipboard"),
+    ("", ""),
+    ("Other", ""),
+    ("e", "edit file in $EDITOR / Neovim"),
+    ("o  gx", "reveal in Finder / file mgr"),
+    ("f", "find junk/large item in tree"),
+    ("s  :sort name", "sort by size / name"),
+    ("r  :e", "rescan"),
+    (":{n}", "go to row n"),
+    ("q  ZZ  :q", "quit"),
+];
+
+fn help_lines(rows: &[(&str, &str)]) -> Vec<Line<'static>> {
+    rows.iter()
         .map(|(k, d)| {
             if d.is_empty() && !k.is_empty() {
-                Line::from(Span::styled(*k, Style::default().fg(ACCENT).bold()))
+                Line::from(Span::styled(
+                    k.to_string(),
+                    Style::default().fg(ACCENT).bold(),
+                ))
             } else {
                 Line::from(vec![
-                    Span::styled(format!("  {k:<18}"), Style::default().fg(Color::Yellow)),
-                    Span::raw(*d),
+                    Span::styled(format!(" {k:<16}"), Style::default().fg(Color::Yellow)),
+                    Span::raw(d.to_string()),
                 ])
             }
         })
-        .collect();
-    let area = centered(f.area(), 66, text.len() as u16 + 2);
+        .collect()
+}
+
+fn draw_help(f: &mut Frame) {
+    let h = HELP_LEFT.len().max(HELP_RIGHT.len()) as u16 + 2;
+    let area = centered(f.area(), 104, h);
     f.render_widget(Clear, area);
-    f.render_widget(
-        Paragraph::new(text).block(block(" Help — press any key ")),
-        area,
-    );
+    let outer = block(" Help — press any key ");
+    let inner = outer.inner(area);
+    f.render_widget(outer, area);
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(inner);
+    f.render_widget(Paragraph::new(help_lines(HELP_LEFT)), cols[0]);
+    f.render_widget(Paragraph::new(help_lines(HELP_RIGHT)), cols[1]);
 }
 
 fn draw_confirm(f: &mut Frame, app: &App, items: &[(std::path::PathBuf, u64)], total: u64) {

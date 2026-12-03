@@ -1,7 +1,7 @@
 //! Parallel filesystem scanner that builds an in-memory size tree.
 
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -42,36 +42,93 @@ impl Node {
         }
         Some(cur)
     }
+}
 
-    /// Remove a descendant (by path relative to this node) and fix up sizes of
-    /// every ancestor. Returns the removed node.
-    pub fn remove(&mut self, rel: &Path) -> Option<Node> {
-        let comps: Vec<&std::ffi::OsStr> = rel
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(n) => Some(n),
-                _ => None,
-            })
-            .collect();
-        let (last, parents) = comps.split_last()?;
-        Self::remove_rec(self, parents, last)
+/// Every proper ancestor (prefix) of the given relative paths, excluding "".
+fn ancestor_set<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> HashSet<PathBuf> {
+    let mut set = HashSet::new();
+    for p in paths {
+        let mut a = p.parent();
+        while let Some(x) = a {
+            if x.as_os_str().is_empty() || !set.insert(x.to_path_buf()) {
+                break; // reached the root, or the rest of the chain is already in
+            }
+            a = x.parent();
+        }
+    }
+    set
+}
+
+impl Node {
+    /// Sizes of many descendants in a single pass over the tree. Only the
+    /// branches leading to `targets` are visited, so this is O(visited nodes)
+    /// instead of one linear child search per target. Missing paths are omitted.
+    pub fn sizes_of(&self, targets: &HashSet<PathBuf>) -> HashMap<PathBuf, u64> {
+        fn walk(
+            node: &Node,
+            cur: &mut PathBuf,
+            targets: &HashSet<PathBuf>,
+            prefixes: &HashSet<PathBuf>,
+            out: &mut HashMap<PathBuf, u64>,
+        ) {
+            for child in &node.children {
+                cur.push(&child.name);
+                if targets.contains(cur.as_path()) {
+                    out.insert(cur.clone(), child.size);
+                }
+                if child.is_dir && prefixes.contains(cur.as_path()) {
+                    walk(child, cur, targets, prefixes, out);
+                }
+                cur.pop();
+            }
+        }
+        let prefixes = ancestor_set(targets.iter());
+        let mut out = HashMap::with_capacity(targets.len());
+        walk(self, &mut PathBuf::new(), targets, &prefixes, &mut out);
+        out
     }
 
-    fn remove_rec(
-        node: &mut Node,
-        parents: &[&std::ffi::OsStr],
-        last: &std::ffi::OsStr,
-    ) -> Option<Node> {
-        let removed = if let Some((first, rest)) = parents.split_first() {
-            let child = node.children.iter_mut().find(|c| c.name == *first)?;
-            Self::remove_rec(child, rest, last)?
-        } else {
-            let idx = node.children.iter().position(|c| c.name == last)?;
-            node.children.remove(idx)
-        };
-        node.size = node.size.saturating_sub(removed.size);
-        node.files = node.files.saturating_sub(removed.files);
-        Some(removed)
+    /// Remove many descendants in a single pass and fix up the sizes of every
+    /// ancestor. Returns the removed paths with their sizes.
+    pub fn remove_many(&mut self, targets: &HashSet<PathBuf>) -> HashMap<PathBuf, u64> {
+        /// Returns the (bytes, files) removed below `node`.
+        fn walk(
+            node: &mut Node,
+            cur: &mut PathBuf,
+            targets: &HashSet<PathBuf>,
+            prefixes: &HashSet<PathBuf>,
+            out: &mut HashMap<PathBuf, u64>,
+        ) -> (u64, u64) {
+            let (mut size, mut files) = (0, 0);
+            node.children.retain(|c| {
+                cur.push(&c.name);
+                let hit = targets.contains(cur.as_path());
+                if hit {
+                    out.insert(cur.clone(), c.size);
+                    size += c.size;
+                    files += c.files;
+                }
+                cur.pop();
+                !hit
+            });
+            for child in node.children.iter_mut().filter(|c| c.is_dir) {
+                cur.push(&child.name);
+                if prefixes.contains(cur.as_path()) {
+                    let (s, f) = walk(child, cur, targets, prefixes, out);
+                    size += s;
+                    files += f;
+                }
+                cur.pop();
+            }
+            // Subtract instead of re-summing: a folder's own blocks stay counted.
+            node.size = node.size.saturating_sub(size);
+            node.files = node.files.saturating_sub(files);
+            (size, files)
+        }
+        let prefixes = ancestor_set(targets.iter());
+        let mut out = HashMap::with_capacity(targets.len());
+        walk(self, &mut PathBuf::new(), targets, &prefixes, &mut out);
+        out
     }
 }
 
@@ -296,9 +353,10 @@ mod tests {
             &progress,
         );
         let before = root.size;
-        let removed = root.remove(Path::new("big/sub")).unwrap();
+        let removed = root.remove_many(&[PathBuf::from("big/sub")].into_iter().collect());
+        let removed_size = removed[Path::new("big/sub")];
 
-        assert_eq!(root.size, before - removed.size);
+        assert_eq!(root.size, before - removed_size);
         assert_eq!(root.find(Path::new("big")).unwrap().size, root.size);
         assert!(root.find(Path::new("big/sub")).is_none());
         assert_eq!(root.files, 1);
@@ -363,6 +421,46 @@ mod tests {
         );
         assert!(root.error);
         assert_eq!(root.size, 0);
+    }
+
+    #[test]
+    fn batch_sizes_and_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join("a/x.bin"), 100_000);
+        write(&tmp.path().join("a/y.bin"), 50_000);
+        write(&tmp.path().join("b/c/z.bin"), 30_000);
+        write(&tmp.path().join("d.bin"), 10_000);
+        let mut root = scan(
+            tmp.path(),
+            &ScanOptions {
+                one_filesystem: false,
+            },
+            &Progress::default(),
+        );
+        let total = root.size;
+        let set: HashSet<PathBuf> = ["a/x.bin", "b/c", "nope/q", "d.bin"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+
+        let sizes = root.sizes_of(&set);
+        assert_eq!(sizes.len(), 3, "missing path omitted");
+        assert_eq!(
+            sizes[Path::new("b/c")],
+            root.find(Path::new("b/c")).unwrap().size
+        );
+
+        let removed = root.remove_many(&set);
+        assert_eq!(removed, sizes);
+        let freed: u64 = removed.values().sum();
+        assert_eq!(root.size, total - freed);
+        assert_eq!(
+            root.find(Path::new("a")).unwrap().size,
+            root.find(Path::new("a/y.bin")).unwrap().size
+        );
+        assert_eq!(root.find(Path::new("b")).unwrap().size, 0);
+        assert!(root.find(Path::new("b/c")).is_none());
+        assert_eq!(root.files, 1);
     }
 
     #[test]

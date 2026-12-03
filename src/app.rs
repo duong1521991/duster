@@ -3,8 +3,8 @@
 use crate::junk::{self, Category, JunkItem};
 use crate::scanner::{self, Node, Progress, ScanOptions};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -193,6 +193,14 @@ pub struct App {
     pub clipboard: Option<String>,
     /// Large file waiting for a confirming second `e`.
     edit_confirm: Option<PathBuf>,
+
+    // Caches (huge folders: 100k+ entries must stay responsive)
+    /// Bumped whenever the tree changes (scan finished, items deleted).
+    tree_gen: Cell<u64>,
+    /// Size of the marked items; invalidated on every change to `marked`.
+    marked_total_cache: Cell<Option<u64>>,
+    /// Name-sorted child order of a folder, keyed by (folder, tree_gen).
+    name_order: RefCell<Option<(PathBuf, u64, Vec<usize>)>>,
 }
 
 impl App {
@@ -234,6 +242,9 @@ impl App {
             pending_edit: None,
             clipboard: None,
             edit_confirm: None,
+            tree_gen: Cell::new(0),
+            marked_total_cache: Cell::new(None),
+            name_order: RefCell::new(None),
         };
         app.start_scan();
         app
@@ -292,11 +303,16 @@ impl App {
                 if cancelled { " (cancelled)" } else { "" }
             );
             self.tree = Some(tree);
+            self.tree_changed();
             if self.current_node().is_none() {
                 self.cwd = PathBuf::new();
             }
-            self.marked
-                .retain(|p| self.tree.as_ref().unwrap().find(p).is_some());
+            if !self.marked.is_empty() {
+                let set: HashSet<PathBuf> = self.marked.iter().cloned().collect();
+                let present = self.tree.as_ref().unwrap().sizes_of(&set);
+                self.marked.retain(|p| present.contains_key(p));
+                self.marks_changed();
+            }
             self.refresh_derived();
         }
 
@@ -347,11 +363,34 @@ impl App {
         let Some(node) = self.current_node() else {
             return vec![];
         };
-        let mut v: Vec<&Node> = node.children.iter().collect();
-        if self.sort == SortMode::Name {
-            v.sort_by_key(|n| n.name.to_string_lossy().to_lowercase());
+        if self.sort != SortMode::Name {
+            return node.children.iter().collect();
         }
-        v
+        let generation = self.tree_gen.get();
+        let mut cache = self.name_order.borrow_mut();
+        let fresh = matches!(&*cache, Some((dir, g, order))
+            if *g == generation && *dir == self.cwd && order.len() == node.children.len());
+        if !fresh {
+            let mut order: Vec<usize> = (0..node.children.len()).collect();
+            order.sort_by_cached_key(|&i| node.children[i].name.to_string_lossy().to_lowercase());
+            *cache = Some((self.cwd.clone(), generation, order));
+        }
+        let (_, _, order) = cache.as_ref().unwrap();
+        order.iter().map(|&i| &node.children[i]).collect()
+    }
+
+    fn tree_changed(&mut self) {
+        self.tree_gen.set(self.tree_gen.get() + 1);
+        self.marks_changed();
+    }
+
+    fn marks_changed(&self) {
+        self.marked_total_cache.set(None);
+    }
+
+    /// Whether `path` or one of its parents is marked. O(depth).
+    pub fn is_marked(&self, path: &Path) -> bool {
+        !self.marked.is_empty() && path.ancestors().any(|a| self.marked.contains(a))
     }
 
     fn selected_browse_path(&self) -> Option<(PathBuf, u64)> {
@@ -461,14 +500,24 @@ impl App {
         } else {
             self.marked.extend(items);
         }
+        self.marks_changed();
     }
 
     pub fn marked_total(&self) -> u64 {
         let Some(tree) = &self.tree else { return 0 };
-        dedup_nested(self.marked.iter().cloned().collect())
+        if let Some(t) = self.marked_total_cache.get() {
+            return t;
+        }
+        // Count only marks that are not inside another marked folder.
+        let top: HashSet<PathBuf> = self
+            .marked
             .iter()
-            .filter_map(|p| tree.find(p).map(|n| n.size))
-            .sum()
+            .filter(|m| !m.ancestors().skip(1).any(|a| self.marked.contains(a)))
+            .cloned()
+            .collect();
+        let total = tree.sizes_of(&top).values().sum();
+        self.marked_total_cache.set(Some(total));
+        total
     }
 
     // ---------- Generic access to the active list ----------
@@ -682,10 +731,14 @@ impl App {
         let paths = self.targets(count, true);
         self.mode = Mode::Normal;
         let Some(tree) = &self.tree else { return };
-        let items: Vec<(PathBuf, u64)> = dedup_nested(paths)
+        let paths: Vec<PathBuf> = dedup_nested(paths)
             .into_iter()
             .filter(|p| !p.as_os_str().is_empty()) // never the scan root itself
-            .filter_map(|p| tree.find(&p).map(|n| (p, n.size)))
+            .collect();
+        let sizes = tree.sizes_of(&paths.iter().cloned().collect());
+        let items: Vec<(PathBuf, u64)> = paths
+            .into_iter()
+            .filter_map(|p| sizes.get(&p).map(|&s| (p, s)))
             .collect();
         if items.is_empty() {
             return;
@@ -727,6 +780,7 @@ impl App {
         } else {
             self.marked.extend(paths.iter().cloned());
         }
+        self.marks_changed();
         if !visual {
             self.move_sel(paths.len() as isize);
         }
@@ -802,23 +856,28 @@ impl App {
         let mut freed = 0;
         let mut ok = 0;
         let mut errors = Vec::new();
-        if let Some(tree) = &mut self.tree {
-            for (rel, res) in results {
-                match res {
-                    Ok(()) => {
-                        ok += 1;
-                        if !self.dry_run {
-                            if let Some(n) = tree.remove(&rel) {
-                                freed += n.size;
-                            }
-                        } else if let Some(n) = tree.find(&rel) {
-                            freed += n.size;
-                        }
-                        self.marked.retain(|m| !m.starts_with(&rel));
-                    }
-                    Err(e) => errors.push(format!("{}: {e}", rel.display())),
+        let mut done: HashSet<PathBuf> = HashSet::new();
+        for (rel, res) in results {
+            match res {
+                Ok(()) => {
+                    ok += 1;
+                    done.insert(rel);
                 }
+                Err(e) => errors.push(format!("{}: {e}", rel.display())),
             }
+        }
+        if let Some(tree) = &mut self.tree
+            && !done.is_empty()
+        {
+            let sizes = if self.dry_run {
+                tree.sizes_of(&done)
+            } else {
+                tree.remove_many(&done)
+            };
+            freed = sizes.values().sum();
+            self.marked
+                .retain(|m| !m.ancestors().any(|a| done.contains(a)));
+            self.tree_changed();
         }
         if !self.dry_run {
             if permanent {
@@ -1001,7 +1060,10 @@ impl App {
             (KeyCode::Char('Y'), false) => self.yank(n),
             (KeyCode::Char(' '), false) => self.mark_range(n),
             (KeyCode::Char('a'), false) => self.toggle_mark_all(),
-            (KeyCode::Char('u'), false) => self.marked.clear(),
+            (KeyCode::Char('u'), false) => {
+                self.marked.clear();
+                self.marks_changed();
+            }
             (KeyCode::Char('v' | 'V'), false) => {
                 self.mode = if visual || self.on_categories() {
                     Mode::Normal
@@ -1056,6 +1118,7 @@ impl App {
                     self.search_hl = false;
                 } else {
                     self.marked.clear();
+                    self.marks_changed();
                 }
             }
             _ => {}
@@ -1773,5 +1836,104 @@ mod tests {
         assert!(app.should_quit);
         let chosen = fs::read_to_string(&out).unwrap();
         assert!(chosen.ends_with("proj/src/main.rs"), "{chosen}");
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    //! `DUSTER_BENCH_DIR=/big/tree cargo test --release bench_ -- --ignored --nocapture`
+    use super::*;
+    use crossterm::event::KeyEventKind;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn key(c: char) -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_frames_on_big_tree() {
+        let Some(dir) = std::env::var_os("DUSTER_BENCH_DIR") else {
+            return;
+        };
+        let mut app = App::new(std::fs::canonicalize(dir).unwrap(), false, true);
+        let t = Instant::now();
+        while app.scan.is_some() {
+            app.tick();
+            thread::sleep(Duration::from_millis(5));
+        }
+        println!(
+            "scan: {:?}, {} files",
+            t.elapsed(),
+            app.tree.as_ref().unwrap().files
+        );
+        let mut term = Terminal::new(TestBackend::new(120, 34)).unwrap();
+        let mut frame = |app: &App, label: &str| {
+            let t = Instant::now();
+            for _ in 0..20 {
+                term.draw(|f| crate::ui::draw(f, app)).unwrap();
+            }
+            println!(
+                "{label:<40} {:>8.2} ms/frame",
+                t.elapsed().as_secs_f64() * 1000.0 / 20.0
+            );
+        };
+        frame(&app, "root (Browse)");
+        // Find the biggest folder by entry count and open it.
+        app.cwd = PathBuf::from("Library/Caches/flat");
+        app.selected = 0;
+        frame(&app, "200k-entry folder, sort by size");
+        let t = Instant::now();
+        for _ in 0..20 {
+            app.on_key(key('j'));
+        }
+        println!(
+            "{:<40} {:>8.2} ms/key",
+            "j in 200k folder",
+            t.elapsed().as_secs_f64() * 1000.0 / 20.0
+        );
+        app.on_key(key('s'));
+        frame(&app, "200k-entry folder, sort by name");
+        let t = Instant::now();
+        app.on_key(key('a'));
+        println!(
+            "{:<40} {:>8.2} ms",
+            "a (mark all 200k)",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        let t = Instant::now();
+        let total = app.marked_total();
+        println!(
+            "{:<40} {:>8.2} ms ({})",
+            "marked_total (cold)",
+            t.elapsed().as_secs_f64() * 1000.0,
+            scanner::human(total)
+        );
+        frame(&app, "200k folder, all marked");
+        let t = Instant::now();
+        app.on_key(key('d'));
+        app.on_key(key('d'));
+        println!(
+            "{:<40} {:>8.2} ms",
+            "dd -> confirm dialog",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
+        let t = Instant::now();
+        app.on_key(key('D'));
+        while app.dialog.is_some() {
+            app.tick();
+        }
+        println!(
+            "{:<40} {:>8.2} ms ({})",
+            "delete 200k (dry run) + apply",
+            t.elapsed().as_secs_f64() * 1000.0,
+            app.status
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        app.tab = Tab::Junk;
+        app.junk_focus = JunkFocus::Items;
+        frame(&app, &format!("Junk tab ({} items)", app.junk.len()));
     }
 }

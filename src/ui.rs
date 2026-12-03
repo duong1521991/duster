@@ -261,6 +261,28 @@ fn table_state(app: &App, id: usize, area: Rect, selected: Option<usize>) -> Tab
         .with_selected(selected)
 }
 
+/// Rows `start..end` of a list of `len` rows that fit in `area`, scrolled so
+/// that `sel` is visible. Only these rows are built, so a folder with 200k
+/// entries renders as fast as one with 20. The new offset is stored back.
+fn window(app: &App, id: usize, area: Rect, sel: Option<usize>, len: usize) -> (usize, usize) {
+    let page = area.height.saturating_sub(2).max(1) as usize;
+    if app.list_id() == id {
+        app.page.set(page);
+    }
+    let mut start = app.offsets[id].get().min(len.saturating_sub(1));
+    if let Some(sel) = sel {
+        if sel < start {
+            start = sel;
+        } else if sel >= start + page {
+            start = sel + 1 - page;
+        }
+    }
+    // Do not leave empty space below the last row when the list shrank.
+    start = start.min(len.saturating_sub(page));
+    app.offsets[id].set(start);
+    (start, (start + page).min(len))
+}
+
 fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
     let Some(node) = app.current_node() else {
         f.render_widget(
@@ -274,12 +296,13 @@ fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
     let max = children.iter().map(|c| c.size).max().unwrap_or(1).max(1);
     let bar_w = 18usize;
 
-    let items: Vec<ListItem> = children
+    let (start, end) = window(app, 0, area, Some(app.selected), children.len());
+    let items: Vec<ListItem> = children[start..end]
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let path = app.cwd.join(&c.name);
-            let marked = app.marked.iter().any(|m| path.starts_with(m));
+            let i = start + i;
+            let marked = app.is_marked(&app.cwd.join(&c.name));
             let frac_parent = c.size as f64 / parent_size as f64;
             let frac_bar = c.size as f64 / max as f64;
             let color = size_color(frac_parent);
@@ -351,9 +374,8 @@ fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
         .block(block(title))
         .highlight_style(Style::default().bg(SEL_BG).add_modifier(Modifier::BOLD))
         .highlight_symbol("▶ ");
-    let mut state = list_state(app, 0, area, Some(app.selected));
+    let mut state = ListState::default().with_selected(Some(app.selected - start));
     f.render_stateful_widget(list, area, &mut state);
-    app.offsets[0].set(state.offset());
 }
 
 fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
@@ -431,11 +453,14 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
 
     // Right: items
     let items = app.junk_items();
-    let rows: Vec<Row> = items
+    let sel = (!focused).then_some(app.junk_sel);
+    let (start, end) = window(app, 1, cols[1], sel, items.len());
+    let rows: Vec<Row> = items[start..end]
         .iter()
         .enumerate()
         .map(|(i, j)| {
-            let marked = app.marked.contains(&j.path);
+            let i = start + i;
+            let marked = app.is_marked(&j.path);
             let label = j.path.display().to_string();
             Row::new(vec![
                 Cell::from(mark_span(marked)),
@@ -468,14 +493,8 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
     .block(item_block)
     .row_highlight_style(Style::default().bg(SEL_BG).bold())
     .highlight_symbol("▶ ");
-    let mut tstate = table_state(
-        app,
-        1,
-        cols[1],
-        if focused { None } else { Some(app.junk_sel) },
-    );
+    let mut tstate = TableState::default().with_selected(sel.map(|s| s - start));
     f.render_stateful_widget(table, cols[1], &mut tstate);
-    app.offsets[1].set(tstate.offset());
 }
 
 fn draw_large(f: &mut Frame, app: &App, area: Rect) {
@@ -488,7 +507,7 @@ fn draw_large(f: &mut Frame, app: &App, area: Rect) {
             let frac = *s as f64 / max as f64;
             let label = p.display().to_string();
             Row::new(vec![
-                Cell::from(mark_span(app.marked.iter().any(|m| p.starts_with(m)))),
+                Cell::from(mark_span(app.is_marked(p))),
                 Cell::from(Span::styled(
                     human(*s),
                     Style::default().fg(size_color(frac * 0.6)).bold(),

@@ -17,7 +17,8 @@ and lets you **delete it right from the UI**, all with the motions your fingers 
 
 - [Features](#features)
 - [Installation](#installation)
-  - [Standalone (command line)](#standalone-command-line)
+  - [Homebrew (macOS and Linux)](#homebrew-macos-and-linux)
+  - [Standalone with cargo](#standalone-with-cargo)
   - [Neovim plugin](#neovim-plugin)
 - [Quick start](#quick-start)
 - [User guide](#user-guide)
@@ -58,7 +59,17 @@ and lets you **delete it right from the UI**, all with the motions your fingers 
 
 ## Installation
 
-### Standalone (command line)
+### Homebrew (macOS and Linux)
+
+```bash
+brew tap duong1521991/duster https://github.com/duong1521991/duster
+brew install --HEAD duster
+```
+
+Homebrew installs Rust as a build dependency and builds duster from the latest `main` (about a
+minute the first time). Update with `brew upgrade --fetch-HEAD duster`.
+
+### Standalone with cargo
 
 You need Rust **1.88+**. Install it with [rustup](https://rustup.rs) if you don't have it:
 
@@ -605,7 +616,9 @@ If you used `y`, open the Trash and use "Put Back". After a permanent `D` delete
 ## Uninstall
 
 ```bash
-cargo uninstall duster
+cargo uninstall duster          # if installed with cargo
+brew uninstall duster           # if installed with Homebrew
+brew untap duong1521991/duster
 ```
 
 For the Neovim plugin, remove it from your plugin manager's spec (the binary lives inside the plugin folder).

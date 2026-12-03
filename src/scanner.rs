@@ -304,6 +304,67 @@ mod tests {
         assert_eq!(root.files, 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_not_followed_and_hardlinks_counted_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write(&r.join("data/big.bin"), 500_000);
+        // A symlink to the big folder must not add its size again.
+        std::os::unix::fs::symlink(r.join("data"), r.join("link")).unwrap();
+        // A hard link to the same file must not be counted twice.
+        fs::hard_link(r.join("data/big.bin"), r.join("data/big-hardlink.bin")).unwrap();
+
+        let root = scan(
+            r,
+            &ScanOptions {
+                one_filesystem: false,
+            },
+            &Progress::default(),
+        );
+        let data = root.find(Path::new("data")).unwrap();
+        // Whichever link is seen first carries the size, the other counts 0.
+        let a = root.find(Path::new("data/big.bin")).unwrap().size;
+        let b = root.find(Path::new("data/big-hardlink.bin")).unwrap().size;
+        assert!(a.min(b) == 0 && a.max(b) >= 500_000, "{a} {b}");
+        assert_eq!(data.size, a + b, "hard link counted once");
+        assert!(
+            root.find(Path::new("link")).unwrap().size < 4096,
+            "symlink not followed"
+        );
+        assert!(root.find(Path::new("link/big.bin")).is_none());
+    }
+
+    #[test]
+    fn cancelled_scan_returns_partial_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join("a/b/c.bin"), 1000);
+        let progress = Progress::default();
+        progress.cancel.store(true, Ordering::Relaxed);
+        let root = scan(
+            tmp.path(),
+            &ScanOptions {
+                one_filesystem: false,
+            },
+            &progress,
+        );
+        assert!(root.children.is_empty());
+        assert_eq!(root.size, 0);
+    }
+
+    #[test]
+    fn missing_root_is_reported_not_panicking() {
+        let root = scan(
+            Path::new("/definitely/not/here"),
+            &ScanOptions {
+                one_filesystem: false,
+            },
+            &Progress::default(),
+        );
+        assert!(root.error);
+        assert_eq!(root.size, 0);
+    }
+
     #[test]
     fn human_sizes() {
         assert_eq!(human(512), "512 B");

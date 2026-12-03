@@ -25,15 +25,23 @@ struct Cli {
     dry_run: bool,
 }
 
-fn main() -> std::io::Result<()> {
+fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     let root = cli
         .path
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."));
-    let root = std::fs::canonicalize(&root).map_err(|e| {
-        std::io::Error::new(e.kind(), format!("cannot open {}: {e}", root.display()))
-    })?;
+    let root = match std::fs::canonicalize(&root) {
+        Ok(r) if r.is_dir() => r,
+        Ok(r) => {
+            eprintln!("duster: {} is not a folder", r.display());
+            return std::process::ExitCode::from(2);
+        }
+        Err(e) => {
+            eprintln!("duster: cannot open {}: {e}", root.display());
+            return std::process::ExitCode::from(2);
+        }
+    };
 
     let mut terminal = ratatui::init();
     let result = run(
@@ -41,7 +49,13 @@ fn main() -> std::io::Result<()> {
         App::new(root, cli.one_file_system, cli.dry_run),
     );
     ratatui::restore();
-    result
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("duster: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> std::io::Result<()> {

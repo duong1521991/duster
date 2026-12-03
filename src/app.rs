@@ -144,7 +144,10 @@ pub struct App {
     delete_rx: Option<Receiver<DeleteMsg>>,
     pub status: String,
     pub sys: SysInfo,
+    /// Bytes deleted permanently (really freed).
     pub freed: u64,
+    /// Bytes moved to the Trash (not freed until the Trash is emptied).
+    pub trashed: u64,
     pub should_quit: bool,
 }
 
@@ -174,6 +177,7 @@ impl App {
             status: String::new(),
             sys,
             freed: 0,
+            trashed: 0,
             should_quit: false,
         };
         app.start_scan();
@@ -532,7 +536,13 @@ impl App {
                 }
             }
         }
-        self.freed += if self.dry_run { 0 } else { freed };
+        if !self.dry_run {
+            if permanent {
+                self.freed += freed;
+            } else {
+                self.trashed += freed;
+            }
+        }
         let verb = match (self.dry_run, permanent) {
             (true, _) => "[dry-run] would remove",
             (false, true) => "Deleted",
@@ -731,5 +741,236 @@ mod tests {
             "ab".into(),
         ]);
         assert_eq!(v, vec![PathBuf::from("a"), "ab".into(), "c".into()]);
+    }
+
+    // ---------- End-to-end tests: real App, real files, simulated keys ----------
+
+    use crossterm::event::KeyEventKind;
+    use std::fs;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn press(app: &mut App, keys: &[KeyCode]) {
+        for k in keys {
+            app.on_key(key(*k));
+            app.tick();
+        }
+    }
+
+    fn write(path: &Path, bytes: usize) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![1u8; bytes]).unwrap();
+    }
+
+    /// Wait until the background scan / delete job has finished.
+    fn settle(app: &mut App) {
+        let start = Instant::now();
+        loop {
+            app.tick();
+            if app.scan.is_none() && app.delete_rx.is_none() {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "job timed out");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A small project tree: Rust target dir, node_modules, a big video, a source file.
+    fn fixture() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        write(&r.join("proj/Cargo.toml"), 0);
+        write(&r.join("proj/target/debug/app"), 300_000);
+        write(&r.join("proj/src/main.rs"), 100);
+        write(&r.join("web/node_modules/lib/index.js"), 200_000);
+        write(&r.join("videos/movie.mp4"), 900_000);
+        tmp
+    }
+
+    fn new_app(root: &Path, dry_run: bool) -> App {
+        let mut app = App::new(fs::canonicalize(root).unwrap(), false, dry_run);
+        settle(&mut app);
+        app
+    }
+
+    #[test]
+    fn browse_sorted_by_size_and_navigation() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), true);
+        let names: Vec<String> = app
+            .current_children()
+            .iter()
+            .map(|n| n.name_str())
+            .collect();
+        assert_eq!(names, ["videos", "proj", "web"]);
+
+        // Down -> proj, Enter -> inside proj, target is the biggest child.
+        press(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+        assert_eq!(app.cwd, PathBuf::from("proj"));
+        assert_eq!(app.current_children()[0].name_str(), "target");
+
+        // Back up: selection returns to "proj".
+        press(&mut app, &[KeyCode::Left]);
+        assert_eq!(app.cwd, PathBuf::new());
+        assert_eq!(app.selected, 1);
+
+        // Sort by name.
+        press(&mut app, &[KeyCode::Char('s')]);
+        let names: Vec<String> = app
+            .current_children()
+            .iter()
+            .map(|n| n.name_str())
+            .collect();
+        assert_eq!(names, ["proj", "videos", "web"]);
+    }
+
+    #[test]
+    fn junk_tab_finds_target_and_node_modules() {
+        let tmp = fixture();
+        let app = new_app(tmp.path(), true);
+        let mut found: Vec<_> = app
+            .junk
+            .iter()
+            .map(|j| (j.path.clone(), j.category))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            vec![
+                (PathBuf::from("proj/target"), Category::BuildOutput),
+                (PathBuf::from("web/node_modules"), Category::NodeModules),
+            ]
+        );
+        assert_eq!(app.large[0].0, PathBuf::from("videos/movie.mp4"));
+    }
+
+    #[test]
+    fn mark_all_junk_and_delete_permanently() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), false);
+        let before = app.tree.as_ref().unwrap().size;
+
+        // Junk tab -> items -> mark all -> delete -> D (permanent)
+        press(
+            &mut app,
+            &[KeyCode::Char('2'), KeyCode::Enter, KeyCode::Char('a')],
+        );
+        assert_eq!(app.marked.len(), 2);
+        press(&mut app, &[KeyCode::Char('d')]);
+        assert!(matches!(app.dialog, Some(Dialog::Confirm { .. })));
+        press(&mut app, &[KeyCode::Char('D')]);
+        settle(&mut app);
+
+        let r = tmp.path();
+        assert!(!r.join("proj/target").exists());
+        assert!(!r.join("web/node_modules").exists());
+        assert!(r.join("proj/src/main.rs").exists(), "source must survive");
+        assert!(r.join("proj/Cargo.toml").exists());
+        assert!(r.join("videos/movie.mp4").exists());
+
+        // In-memory tree, junk list and marks are updated without a rescan.
+        assert!(app.junk.is_empty());
+        assert!(app.marked.is_empty());
+        assert!(app.freed > 0);
+        assert_eq!(app.tree.as_ref().unwrap().size, before - app.freed);
+        assert!(
+            app.status.starts_with("Deleted 2 item(s)"),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn cancel_keeps_files() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), false);
+        press(&mut app, &[KeyCode::Char('d'), KeyCode::Char('n')]);
+        settle(&mut app);
+        assert!(app.dialog.is_none());
+        assert!(tmp.path().join("videos/movie.mp4").exists());
+        assert_eq!(app.freed, 0);
+    }
+
+    #[test]
+    fn dry_run_never_deletes() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), true);
+        // Delete the selected item (videos/) permanently — in dry-run mode.
+        press(&mut app, &[KeyCode::Char('d'), KeyCode::Char('D')]);
+        settle(&mut app);
+        assert!(tmp.path().join("videos/movie.mp4").exists());
+        assert!(app.status.contains("dry-run"), "{}", app.status);
+        assert_eq!(app.freed, 0);
+    }
+
+    #[test]
+    fn delete_single_file_from_large_tab() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), false);
+        press(
+            &mut app,
+            &[KeyCode::Char('3'), KeyCode::Char('d'), KeyCode::Char('D')],
+        );
+        settle(&mut app);
+        assert!(!tmp.path().join("videos/movie.mp4").exists());
+        assert!(
+            tmp.path().join("videos").is_dir(),
+            "only the file is removed"
+        );
+        assert_eq!(app.large[0].0, PathBuf::from("proj/target/debug/app"));
+    }
+
+    #[test]
+    fn marking_parent_and_child_deletes_once() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), false);
+        // Mark "proj" (2nd row), then go inside and mark "target" too.
+        press(&mut app, &[KeyCode::Down, KeyCode::Char(' ')]);
+        press(&mut app, &[KeyCode::Up, KeyCode::Enter, KeyCode::Char(' ')]);
+        assert_eq!(app.marked.len(), 2);
+        press(&mut app, &[KeyCode::Char('d')]);
+        let Some(Dialog::Confirm { items, .. }) = &app.dialog else {
+            panic!("no dialog")
+        };
+        assert_eq!(items.len(), 1, "child is covered by parent");
+        press(&mut app, &[KeyCode::Char('D')]);
+        settle(&mut app);
+        assert!(!tmp.path().join("proj").exists());
+        assert_eq!(app.cwd, PathBuf::new(), "browser leaves the deleted folder");
+    }
+
+    #[test]
+    fn find_in_tree_from_junk() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), true);
+        press(
+            &mut app,
+            &[KeyCode::Char('2'), KeyCode::Enter, KeyCode::Char('f')],
+        );
+        assert!(app.tab == Tab::Browse);
+        assert_eq!(app.cwd, PathBuf::from("proj"));
+        assert_eq!(app.current_children()[app.selected].name_str(), "target");
+    }
+
+    #[test]
+    fn rescan_picks_up_new_files() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), true);
+        write(&tmp.path().join("new/huge.bin"), 2_000_000);
+        press(&mut app, &[KeyCode::Char('r')]);
+        settle(&mut app);
+        assert_eq!(app.current_children()[0].name_str(), "new");
+    }
+
+    #[test]
+    fn quit_key() {
+        let tmp = fixture();
+        let mut app = new_app(tmp.path(), true);
+        press(&mut app, &[KeyCode::Char('q')]);
+        assert!(app.should_quit);
     }
 }

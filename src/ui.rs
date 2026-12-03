@@ -524,6 +524,16 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
         ));
         status.push(Span::raw(" "));
     }
+    if app.trashed > 0 {
+        status.push(Span::styled(
+            format!(" in Trash {} ", human(app.trashed)),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::LightBlue)
+                .bold(),
+        ));
+        status.push(Span::raw(" "));
+    }
     status.push(Span::styled(
         app.status.clone(),
         Style::default().fg(Color::Gray),

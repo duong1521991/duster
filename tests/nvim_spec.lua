@@ -111,7 +111,19 @@ check(steps[1][1] == "cargo" and vim.tbl_contains(steps[1], "--release"), "cargo
 local dl = build.steps("download")
 check(dl and dl[2][#dl[2]]:find("releases/latest/download/duster%-") ~= nil, "download URL for " .. tostring(build.target()))
 vim.cmd("checkhealth duster")
-local health = buf_text(vim.api.nvim_get_current_buf())
+-- Newer Neovim fills the health buffer asynchronously: wait for it.
+local health = ""
+vim.wait(5000, function()
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.bo[b].filetype == "checkhealth" then
+      health = buf_text(b)
+      if health:find("duster", 1, true) and (health:find("binary:", 1, true) or health:find("ERROR")) then
+        return true
+      end
+    end
+  end
+  return false
+end, 50)
 check(health:find("binary:", 1, true) ~= nil and health:find("ERROR") == nil, ":checkhealth duster passes")
 
 io.stdout:write(failures == 0 and "\nALL PASSED\n" or ("\n" .. failures .. " FAILED\n"))

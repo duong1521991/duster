@@ -45,6 +45,7 @@ and lets you **delete it right from the UI**, all with the motions your fingers 
 | | |
 |---|---|
 | 📂 **Browse** | Walk the folder tree, biggest items first, with a percentage and a colored bar relative to the parent folder. |
+| 🤖 **AI cleanup** | Finds what AI apps pile up: Claude Desktop's 10+ GB Cowork VM, old Claude Code versions, Claude/ChatGPT/Cursor caches, and downloaded models (Hugging Face, Ollama, LM Studio). Never touches your conversations. |
 | 🗑️ **Junk** | Detects caches, `node_modules`, build outputs, Xcode data, logs and trash, grouped by category with totals. |
 | 📄 **Large files** | The 300 largest files anywhere in the scanned tree. |
 | ⌨️ **Vim motions** | Counts, `gg`/`G`, `Ctrl-d`/`Ctrl-u`, `H`/`M`/`L`, `zz`, visual line mode, `dd`, `yy`, `/` search with `n`/`N`, `:q`, `gt`… |
@@ -544,6 +545,9 @@ Only data that can be **regenerated**. duster **never deletes anything on its ow
 
 | Category | Folders detected | What happens if you delete it? |
 |---|---|---|
+| **AI app caches** | `Cache`, `Code Cache`, `GPUCache`, `Dawn*Cache`, `GrShaderCache`, `ShaderCache`, `CachedData`, `CachedExtensionVSIXs`, `Crashpad`, `logs` and `Service Worker/CacheStorage` inside the data folder of Claude, ChatGPT, Cursor, Windsurf, Perplexity and LM Studio (`~/Library/Application Support/<app>`, `~/.config/<app>`, `AppData/Roaming/<app>`); `~/Library/Caches` entries starting with `com.anthropic.`, `com.openai.`, `ai.perplexity.`, Cursor's and Windsurf's bundle ids (`.ShipIt` update downloads included), `claude-cli-nodejs`; Cursor `snapshots/`; Claude Code `~/.claude/{debug,shell-snapshots,statsig,todos,logs,image-cache}` | Rebuilt by the app. Quit the app first. |
+| **AI VMs & old versions** | Claude Desktop `vm_bundles/` (the Cowork Linux VM: `claudevm.bundle` with `rootfs.img`, often 10+ GB and never shrunk), `claude-code/` and `claude-code-vm/` (Claude Code builds Desktop downloads for itself); `~/.local/share/claude/versions/*` except the newest | Downloaded again the next time you use Cowork / Claude Code. Files left inside past Cowork sessions are lost. Quit Claude first. |
+| **AI models** | `~/.cache/huggingface/hub/models--*` (one row per model, also `datasets--*`, `spaces--*`), `~/.ollama/models`, `~/.lmstudio/models`, `~/.cache/lm-studio/models`, `~/.cache/torch/hub`, `~/.cache/whisper` | Safe, but the model has to be downloaded again (often many GB) before its next use. |
 | **App caches** | `~/.cache`, `~/Library/Caches`, `.cache` inside projects | Apps rebuild their caches. Quit the app first. |
 | **Package manager caches** | `~/.npm/_cacache`, `~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`, `~/.gradle/wrapper`, `~/.m2/repository`, `~/go/pkg/mod`, `.pnpm-store`, `~/.yarn/cache`, `~/.bun/install`, `~/.cocoapods/repos`, `Library/Caches/{Homebrew,Yarn,pip,pnpm,CocoaPods}` | Packages are downloaded again when needed (the next build is slower). |
 | **node_modules** | every `node_modules` folder (nested ones are not listed twice) | Run `npm install` / `pnpm i` / `yarn` again. |
@@ -552,6 +556,14 @@ Only data that can be **regenerated**. duster **never deletes anything on its ow
 | **Xcode data** | `~/Library/Developer/Xcode/{DerivedData, iOS DeviceSupport, watchOS DeviceSupport, Archives}`, `CoreSimulator/Caches` | Xcode rebuilds them. ⚠️ `Archives` holds archived builds you may have submitted to the App Store, so check first. |
 | **Logs** | `~/Library/Logs` | Just log files. |
 | **Trash** | `~/.Trash`, `.Trashes`, `~/.local/share/Trash` | Already-trashed files. Deleting them here (with `D`) really frees the space. |
+
+![AI junk](docs/screenshots/7-ai-junk.png)
+
+**Never listed (AI):** conversations and settings — Claude Desktop `IndexedDB`, `Local Storage`,
+`claude_desktop_config.json`; ChatGPT `~/Library/Application Support/com.openai.chat`; Claude Code
+`~/.claude/projects` (transcripts and memory), `file-history` (`/rewind`), `plugins`, settings; Cursor
+`User/globalStorage` (`state.vscdb` holds your chats); Codex `~/.codex/sessions`; Gemini CLI `~/.gemini`. These can grow
+large too: find them in the Browse tab and decide yourself (e.g. Cursor's *Delete Old Chats*, `claude purge`).
 
 **Not** considered junk: a `target/` or `build/` folder without a matching project file, `venv`, `dist`, documents,
 photos, videos… Big media files show up in the Large files tab so you can decide yourself.

@@ -283,6 +283,16 @@ fn window(app: &App, id: usize, area: Rect, sel: Option<usize>, len: usize) -> (
     (start, (start + page).min(len))
 }
 
+/// Shorten a path from the left so its end (the file or model name) stays visible.
+fn fit_left(s: &str, width: usize) -> String {
+    let n = s.chars().count();
+    if n <= width || width < 2 {
+        return s.to_string();
+    }
+    let tail: String = s.chars().skip(n - (width - 1)).collect();
+    format!("…{tail}")
+}
+
 fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
     let Some(node) = app.current_node() else {
         f.render_widget(
@@ -455,6 +465,8 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
     let items = app.junk_items();
     let sel = (!focused).then_some(app.junk_sel);
     let (start, end) = window(app, 1, cols[1], sel, items.len());
+    // borders 2 + highlight symbol 2 + fixed columns 2+10+22 + column gaps 3
+    let path_w = (cols[1].width as usize).saturating_sub(41);
     let rows: Vec<Row> = items[start..end]
         .iter()
         .enumerate()
@@ -472,7 +484,7 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
                     j.category.label(),
                     Style::default().fg(Color::DarkGray),
                 )),
-                Cell::from(label.clone()),
+                Cell::from(fit_left(&label, path_w)),
             ])
             .style(row_style(app, !focused, i, &label))
         })
@@ -498,6 +510,8 @@ fn draw_junk(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_large(f: &mut Frame, app: &App, area: Rect) {
+    // borders 2 + highlight symbol 2 + fixed columns 2+10+13 + column gaps 3
+    let path_w = (area.width as usize).saturating_sub(32);
     let max = app.large.first().map(|l| l.1).unwrap_or(1).max(1);
     let rows: Vec<Row> = app
         .large
@@ -516,7 +530,7 @@ fn draw_large(f: &mut Frame, app: &App, area: Rect) {
                     bar(frac, 12),
                     Style::default().fg(size_color(frac * 0.6)),
                 )),
-                Cell::from(label.clone()),
+                Cell::from(fit_left(&label, path_w)),
             ])
             .style(row_style(app, true, i, &label))
         })

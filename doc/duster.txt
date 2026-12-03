@@ -244,6 +244,18 @@ These are typed inside duster after `:`.
 Only regenerable data is listed, and nothing is deleted without
 confirmation.
 
+  AI app caches    Electron caches (Cache, Code Cache, GPUCache, ShaderCache,
+                   CachedData, Crashpad, logs, Service Worker/CacheStorage...)
+                   of Claude, ChatGPT, Cursor, Windsurf, Perplexity, LM Studio;
+                   ~/Library/Caches/{com.anthropic.*,com.openai.*,...};
+                   Cursor snapshots; ~/.claude/{debug,shell-snapshots,statsig,
+                   todos,logs,image-cache}
+  AI VMs & old     Claude Desktop vm_bundles (Cowork VM, 10+ GB), claude-code,
+  versions         claude-code-vm; ~/.local/share/claude/versions except the
+                   newest
+  AI models        ~/.cache/huggingface/hub/models--* (one per model),
+                   ~/.ollama/models, ~/.lmstudio/models, ~/.cache/torch/hub,
+                   ~/.cache/whisper (must be downloaded again)
   App caches       ~/.cache, ~/Library/Caches, project .cache
   Package caches   ~/.npm/_cacache, ~/.cargo/registry, ~/.cargo/git,
                    ~/.gradle/caches, ~/.gradle/wrapper, ~/.m2/repository,
@@ -260,6 +272,10 @@ confirmation.
                    CoreSimulator/Caches
   Logs             ~/Library/Logs
   Trash            ~/.Trash, .Trashes, ~/.local/share/Trash
+
+Never listed: AI conversations and settings (Claude IndexedDB, ~/.claude/
+projects and file-history, ChatGPT Application Support, Cursor
+globalStorage, ~/.codex/sessions, ~/.gemini).
 
 ==============================================================================
 11. TROUBLESHOOTING                                   *duster-troubleshooting*
